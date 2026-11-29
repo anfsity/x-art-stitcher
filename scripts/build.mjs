@@ -11,6 +11,7 @@ const MODULE_ORDER = [
   'config.js',
   'gm.js',
   'url.js',
+  'long_image.js',
   'mp4.js',
   'gif.js',
   'interceptor.js',

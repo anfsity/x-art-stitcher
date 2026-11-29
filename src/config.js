@@ -3,6 +3,8 @@ export const DEFAULT_CONFIG = {
   autoStitch: true,
   autoUnshuffle: true,
   sensitivity: 'normal', // 'strict' | 'normal' | 'loose'
+  enableLongImageReader: true,
+  interceptLongImageClick: true,
   downloadFormat: 'png', // 'png' | 'jpeg' | 'webp'
   downloadQuality: 0.95,
   filenameTemplate: '@{handle}_{tweetId}_{layout}',

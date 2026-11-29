@@ -36,6 +36,8 @@
     autoStitch: true,
     autoUnshuffle: true,
     sensitivity: 'normal', // 'strict' | 'normal' | 'loose'
+    enableLongImageReader: true,
+    interceptLongImageClick: true,
     downloadFormat: 'png', // 'png' | 'jpeg' | 'webp'
     downloadQuality: 0.95,
     filenameTemplate: '@{handle}_{tweetId}_{layout}',
@@ -449,6 +451,93 @@
       .replace(/\{layout\}/g, safeLayout);
     const cleanExt = ext === 'jpeg' ? 'jpg' : ext;
     return `${base}.${cleanExt}`;
+  }
+
+  // --- long_image.js ---
+  const LONG_IMAGE_MIN_RATIO = 2.3;
+  const LONG_IMAGE_MIN_HEIGHT = 360;
+
+  /**
+   * Determine whether an image has a tall vertical aspect ratio that benefits
+   * from top-aligned previewing and width-fitted vertical reading mode.
+   */
+  function isLongVerticalImage(width, height) {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      return false;
+    }
+    return height >= LONG_IMAGE_MIN_HEIGHT && height / width >= LONG_IMAGE_MIN_RATIO;
+  }
+
+  function computeFitScale(imgW, imgH, viewW, viewH, padX = 48, padY = 32) {
+    const availW = Math.max(100, (Number(viewW) || 1000) - padX);
+    const availH = Math.max(100, (Number(viewH) || 700) - padY);
+    const w = Math.max(1, Number(imgW) || 1);
+    const h = Math.max(1, Number(imgH) || 1);
+    return Math.min(1, availW / w, availH / h);
+  }
+
+  /**
+   * Compute a comfortable initial reading scale for tall vertical images:
+   * - Narrow mobile screenshots stay at 1:1 (never upscaled past 1.0 to avoid blur).
+   * - Wide high-resolution strips scale into a centered reading column that fits
+   *   horizontally without panning while keeping generous vertical context.
+   */
+  function computeSmartReadScale(imgW, imgH, viewW, viewH, padX = 48) {
+    const safeImgW = Math.max(1, Number(imgW) || 1);
+    const safeViewW = Math.max(240, Number(viewW) || 1200);
+    const usableW = Math.max(200, safeViewW - padX);
+    const comfortableMaxW = Math.min(
+      usableW,
+      Math.max(920, Math.min(1280, Math.round(safeViewW * 0.72))),
+    );
+    return Math.min(1, comfortableMaxW / safeImgW);
+  }
+
+  /**
+   * Auto-enter Reading Mode only for tall images whose smart reading scale
+   * meaningfully enlarges them past whole-screen fit and overflows vertically.
+   */
+  function shouldAutoOpenReadMode(imgW, imgH, viewW, viewH) {
+    if (!isLongVerticalImage(imgW, imgH)) return false;
+    const readScale = computeSmartReadScale(imgW, imgH, viewW, viewH);
+    const fitScale = computeFitScale(imgW, imgH, viewW, viewH);
+    return readScale > fitScale * 1.15 && imgH * readScale > viewH * 1.05;
+  }
+
+  /**
+   * Convert a viewport-local point (anchorX, anchorY) into normalized image
+   * coordinates (relX, relY) so zooming can preserve the exact focal point.
+   */
+  function computeImageFocalRatio({
+    imgLeftInContent,
+    imgTopInContent,
+    imgWidth,
+    imgHeight,
+    scrollLeft,
+    scrollTop,
+    anchorX,
+    anchorY,
+  }) {
+    return {
+      relX: (scrollLeft + anchorX - imgLeftInContent) / Math.max(1, imgWidth),
+      relY: (scrollTop + anchorY - imgTopInContent) / Math.max(1, imgHeight),
+    };
+  }
+
+  function computeAnchoredScrollPosition({
+    imgLeftInContent,
+    imgTopInContent,
+    imgWidth,
+    imgHeight,
+    relX,
+    relY,
+    anchorX,
+    anchorY,
+  }) {
+    return {
+      scrollLeft: imgLeftInContent + relX * imgWidth - anchorX,
+      scrollTop: imgTopInContent + relY * imgHeight - anchorY,
+    };
   }
 
   // --- mp4.js ---
@@ -1665,7 +1754,7 @@
   }
 
   // --- interceptor.js ---
-  const MAX_REGISTRY_ENTRIES = 1200;
+  const MAX_REGISTRY_ENTRIES = 2400;
   const MAX_VIDEO_KEY_ENTRIES = 2400;
   const tweetMediaRegistry = new Map();
   const tweetVideoRegistry = new Map();
@@ -1684,9 +1773,16 @@
   }
 
   function storeTweetMedia(tweetId, entry) {
-    if (!tweetId || !entry || !Array.isArray(entry.photos) || entry.photos.length < 2) return false;
+    if (!tweetId || !entry || !Array.isArray(entry.photos) || entry.photos.length === 0) return false;
     const existing = tweetMediaRegistry.get(tweetId);
-    if (existing && existing.photos.length >= entry.photos.length) return false;
+    if (existing) {
+      if (existing.photos.length > entry.photos.length) return false;
+      if (existing.photos.length === entry.photos.length) {
+        const existingHasDims = existing.photos.some((p) => p.width > 0 && p.height > 0);
+        const nextHasDims = entry.photos.some((p) => p.width > 0 && p.height > 0);
+        if (existingHasDims || !nextHasDims) return false;
+      }
+    }
 
     setBoundedEntry(tweetMediaRegistry, tweetId, entry, MAX_REGISTRY_ENTRIES);
     return true;
@@ -1756,7 +1852,7 @@
   }
 
   function normalizePhotoMediaList(mediaList) {
-    if (!Array.isArray(mediaList) || mediaList.length < 2) return null;
+    if (!Array.isArray(mediaList) || mediaList.length === 0) return null;
     const photos = [];
     for (const item of mediaList) {
       if (!item || item.type !== 'photo') continue;
@@ -1768,7 +1864,7 @@
         height: Number(item.original_info?.height) || 0,
       });
     }
-    return photos.length >= 2 ? photos : null;
+    return photos.length > 0 ? photos : null;
   }
 
   function normalizeVideoMediaList(mediaList) {
@@ -3638,13 +3734,7 @@
     }
   }
 
-  /**
-   * Scan a tweet <article> and extract independent multi-image galleries.
-   * Combines passive GraphQL / React Fiber media metadata with DOM photos so
-   * virtualized 5-20 image carousels still resolve all slices immediately, and
-   * quoted tweets are never merged with the outer tweet.
-   */
-  function extractGalleriesFromArticle(article) {
+  function collectTweetPhotoGroups(article) {
     const photoNodes = Array.from(article.querySelectorAll('[data-testid="tweetPhoto"]'));
     if (photoNodes.length === 0) return [];
 
@@ -3662,8 +3752,15 @@
       const src = img && isTweetMediaUrl(img.src) ? img.src : null;
 
       const anchor = photoNode.closest('a[href*="/status/"]');
-      const parsed = anchor ? parseStatusHref(anchor.getAttribute('href')) : null;
       const isQuoted = Boolean(photoNode.closest('[tabindex="0"][role="link"]'));
+      let parsed = anchor ? parseStatusHref(anchor.getAttribute('href')) : null;
+      if (!parsed && isQuoted) {
+        const quoteCard = photoNode.closest('[tabindex="0"][role="link"]');
+        const quoteLink =
+          quoteCard?.querySelector('time')?.closest('a[href*="/status/"]') ||
+          quoteCard?.querySelector('a[href*="/status/"]');
+        if (quoteLink) parsed = parseStatusHref(quoteLink.getAttribute('href'));
+      }
 
       const handle = parsed?.handle || fallbackMeta.handle;
       const tweetId = parsed?.tweetId || (isQuoted ? `${fallbackMeta.tweetId}_quote` : fallbackMeta.tweetId);
@@ -3686,57 +3783,94 @@
       if (src) {
         group.items.push({
           photoNode,
+          img,
           src,
+          mediaKey: normalizeSignatureKey(src),
           photoIndex,
           domIdx,
         });
       }
     }
 
-    const galleries = [];
+    const resolved = [];
     for (const group of groups.values()) {
       group.items.sort((a, b) => a.photoIndex - b.photoIndex || a.domIdx - b.domIdx);
 
       const seenMediaPath = new Set();
       const uniqueDomItems = [];
       for (const item of group.items) {
-        const mediaKey = normalizeSignatureKey(item.src);
-        if (seenMediaPath.has(mediaKey)) continue;
-        seenMediaPath.add(mediaKey);
+        if (seenMediaPath.has(item.mediaKey)) continue;
+        seenMediaPath.add(item.mediaKey);
         uniqueDomItems.push(item);
       }
 
-      // Prefer complete media list from GraphQL interceptor or React Fiber when
-      // X's carousel virtualizes off-screen slides.
+      // Prefer complete media list from GraphQL interceptor or React Fiber so
+      // original_info dimensions and virtualized carousel slides are available immediately.
       let metaMedia = getRegisteredTweetMedia(group.tweetId);
       if (!metaMedia && !group.isQuoted) {
         metaMedia = extractTweetMediaFromReactFiber(article, group.tweetId);
       }
 
-      let urls;
-      let origDims;
       let handle = group.handle;
-
-      if (metaMedia && metaMedia.photos.length >= Math.max(2, uniqueDomItems.length)) {
-        urls = metaMedia.photos.map((p) => p.url);
-        origDims = metaMedia.photos.map((p) => ({ width: p.width, height: p.height }));
+      let allPhotos = [];
+      if (metaMedia && metaMedia.photos.length >= Math.max(1, uniqueDomItems.length)) {
+        allPhotos = metaMedia.photos.map((p, idx) => ({
+          url: p.url,
+          mediaKey: normalizeSignatureKey(p.url),
+          width: p.width || 0,
+          height: p.height || 0,
+          index: idx,
+        }));
         if (metaMedia.handle) handle = metaMedia.handle;
-      } else if (uniqueDomItems.length >= 2) {
-        urls = uniqueDomItems.map((item) => item.src);
-        origDims = uniqueDomItems.map(() => ({ width: 0, height: 0 }));
-      } else {
-        continue;
+      } else if (uniqueDomItems.length > 0) {
+        allPhotos = uniqueDomItems.map((item, idx) => ({
+          url: item.src,
+          mediaKey: item.mediaKey,
+          width: 0,
+          height: 0,
+          index: idx,
+        }));
       }
+
+      if (allPhotos.length === 0) continue;
+
+      resolved.push({
+        handle,
+        tweetId: group.tweetId,
+        isQuoted: group.isQuoted,
+        domPhotoNodes: group.domPhotoNodes,
+        uniqueDomItems,
+        allPhotos,
+      });
+    }
+
+    return resolved;
+  }
+
+  /**
+   * Scan a tweet <article> and extract independent multi-image galleries.
+   * Combines passive GraphQL / React Fiber media metadata with DOM photos so
+   * virtualized 5-20 image carousels still resolve all slices immediately, and
+   * quoted tweets are never merged with the outer tweet.
+   */
+  function extractGalleriesFromArticle(article) {
+    const groups = collectTweetPhotoGroups(article);
+    const galleries = [];
+
+    for (const group of groups) {
+      if (group.allPhotos.length < 2) continue;
 
       const container = resolveGalleryContainer(group.domPhotoNodes, article, group.isQuoted);
       if (!container) continue;
 
-      const signature = urls.map(normalizeSignatureKey).join('|');
+      const urls = group.allPhotos.map((p) => p.url);
+      const origDims = group.allPhotos.map((p) => ({ width: p.width, height: p.height }));
+      const signature = group.allPhotos.map((p) => p.mediaKey).join('|');
 
       galleries.push({
         article,
         container,
-        handle,
+        handle: group.handle,
         tweetId: group.tweetId,
         isQuoted: group.isQuoted,
         signature,
@@ -3746,6 +3880,69 @@
     }
 
     return galleries;
+  }
+
+  /**
+   * Scan a tweet <article> and extract individual native photos whose aspect ratio
+   * qualifies as a long vertical image (long screenshots, vertical comics, tall strips).
+   */
+  function extractLongImagesFromArticle(article) {
+    const groups = collectTweetPhotoGroups(article);
+    const targets = [];
+
+    for (const group of groups) {
+      const photoByKey = new Map(group.allPhotos.map((p) => [p.mediaKey, p]));
+
+      for (let i = 0; i < group.uniqueDomItems.length; i++) {
+        const domItem = group.uniqueDomItems[i];
+        const matched =
+          photoByKey.get(domItem.mediaKey) ||
+          group.allPhotos[domItem.photoIndex - 1] ||
+          group.allPhotos[i] ||
+          null;
+        if (!matched) continue;
+
+        const domW = domItem.img?.complete ? domItem.img.naturalWidth || 0 : 0;
+        const domH = domItem.img?.complete ? domItem.img.naturalHeight || 0 : 0;
+        const detectW = matched.width > 0 ? matched.width : domW;
+        const detectH = matched.height > 0 ? matched.height : domH;
+
+        if (!isLongVerticalImage(detectW, detectH)) continue;
+
+        const allPhotos = group.allPhotos.map((p) => ({
+          url: p.url,
+          width: p.width,
+          height: p.height,
+          index: p.index,
+        }));
+
+        const signature = [
+          group.tweetId,
+          matched.mediaKey,
+          `${detectW}x${detectH}`,
+          allPhotos.length,
+          group.isQuoted ? 'q' : 'm',
+        ].join('|');
+
+        targets.push({
+          article,
+          photoNode: domItem.photoNode,
+          img: domItem.img,
+          handle: group.handle,
+          tweetId: group.tweetId,
+          isQuoted: group.isQuoted,
+          isMultiPhoto: allPhotos.length > 1,
+          photoIndex: matched.index,
+          url: matched.url,
+          width: matched.width,
+          height: matched.height,
+          allPhotos,
+          signature,
+        });
+      }
+    }
+
+    return targets;
   }
 
   function detectGifBadgeInContainer(container, videoEl) {
@@ -3958,6 +4155,11 @@
     tune:
       'M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z',
     stop: 'M6 6h12v12H6z',
+    add: 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z',
+    remove: 'M19 13H5v-2h14v2z',
+    height: 'M13 6.99h3L12 3 8 6.99h3v10.02H8L12 21l4-3.99h-3z',
+    fit_width: 'M3 4h2v16H3V4zm16 0h2v16h-2V4zm-9 4l-4 4 4 4v-3h4v3l4-4-4-4v3h-4V8z',
+    vertical_align_top: 'M8 11h3v10h2V11h3l-4-4-4 4zM4 3v2h16V3H4z',
   };
 
   function createIcon(name, size = 16) {
@@ -4003,24 +4205,52 @@
     prevItemTitle: IS_ZH ? '上一项' : 'Previous item',
     nextItemTitle: IS_ZH ? '下一项' : 'Next item',
     loading: IS_ZH ? '拼合中...' : 'Stitching...',
-    lbFit: IS_ZH ? '适应窗口' : 'Fit',
+    lbRead: IS_ZH ? '阅读' : 'Read',
+    lbReadTitle: IS_ZH ? '长图阅读模式（智能适宽 + 滚轮上下滚动）[R]' : 'Reading mode (smart width + wheel scroll) [R]',
+    lbFit: IS_ZH ? '全览' : 'Fit',
+    lbFitTitle: IS_ZH ? '适应窗口全览 [0]' : 'Fit whole image to screen [0]',
     lbActual: '1:1',
+    lbActualTitle: IS_ZH ? '原始像素 1:1 [1]' : 'Actual pixels 1:1 [1]',
+    lbZoomInTitle: IS_ZH ? '放大 [+]' : 'Zoom in [+]',
+    lbZoomOutTitle: IS_ZH ? '缩小 [-]' : 'Zoom out [-]',
+    lbBackToTop: IS_ZH ? '回顶部' : 'Top',
+    lbLoadingImage: IS_ZH ? '加载原图中...' : 'Loading original...',
     lbDownload: IS_ZH ? '下载原图' : 'Download',
     lbCopy: IS_ZH ? '复制图片' : 'Copy',
     lbClose: IS_ZH ? '关闭' : 'Close',
     lbFooter: IS_ZH
-      ? '滚轮缩放 · 拖拽平移 · 单击切换适应/原尺寸 · 快捷键: D 下载 / C 复制 / 0 适应 / ESC 关闭'
-      : 'Wheel to zoom · Drag to pan · Click toggles Fit/1:1 · Keys: D download / C copy / 0 fit / ESC close',
+      ? '滚轮缩放 · 拖拽平移 · 单击适应/原尺寸 · R 长图阅读 / 0 全览 / 1 1:1 / D 下载 / C 复制 / ESC 关闭'
+      : 'Wheel zoom · Drag pan · Click Fit/1:1 · R read / 0 fit / 1 1:1 / D download / C copy / ESC close',
     lbFooterMulti: IS_ZH
-      ? '滚轮缩放 · 拖拽平移 · ←/→ 切换画廊 · 单击适应/1:1 · D 下载 / C 复制 / ESC 关闭'
-      : 'Wheel zoom · Drag pan · ←/→ switch item · Click Fit/1:1 · D download / C copy / ESC close',
+      ? '滚轮缩放 · 拖拽平移 · ←/→ 切换 · R 长图阅读 / 0 全览 / 1 1:1 / D 下载 / C 复制 / ESC 关闭'
+      : 'Wheel zoom · Drag pan · ←/→ switch · R read / 0 fit / 1 1:1 / D download / C copy / ESC close',
+    lbFooterRead: IS_ZH
+      ? '滚轮上下阅读 · Ctrl+滚轮缩放 · 拖拽平移 · ↑/↓/Space 翻页 · 单击切全览 · 0 全览 / 1 1:1 / D 下载 / ESC 关闭'
+      : 'Wheel scroll · Ctrl+Wheel zoom · Drag pan · ↑/↓/Space scroll · Click overview · 0 fit / 1 1:1 / D download / ESC close',
+    lbFooterReadMulti: IS_ZH
+      ? '滚轮上下阅读 · Ctrl+滚轮缩放 · ←/→ 切换 · ↑/↓/Space 翻页 · 0 全览 / 1 1:1 / D 下载 / ESC 关闭'
+      : 'Wheel scroll · Ctrl+Wheel zoom · ←/→ switch · ↑/↓/Space scroll · 0 fit / 1 1:1 / D download / ESC close',
+    longPillLabel: IS_ZH ? '长图阅读' : 'Long Read',
+    longPillTitle: IS_ZH
+      ? '以长图阅读模式放大查看（支持适宽与滚轮上下滚动）'
+      : 'Open in Long-Image Reader (smart width & smooth scroll)',
+    longStageCta: IS_ZH ? '长图 · 点击阅读' : 'Long Image · Click to Read',
     settingsHeading: IS_ZH ? 'X Art Stitcher 设置' : 'X Art Stitcher Settings',
     settingsSubtitle: IS_ZH
-      ? '拼图检测、GIF 转存与导出偏好设置'
-      : 'Stitching, GIF conversion & export preferences',
+      ? '拼图检测、长图阅读、GIF 转存与导出偏好设置'
+      : 'Stitching, long-image reader, GIF conversion & export preferences',
     sectionStitching: IS_ZH ? '画作拼图' : 'Artwork Stitching',
+    sectionLongImage: IS_ZH ? '长图阅读' : 'Long-Image Reader',
     sectionGifVideo: IS_ZH ? 'GIF 与视频导出' : 'GIF & Video Export',
     sectionOutput: IS_ZH ? '输出与高级设置' : 'Output & Advanced',
+    optEnableLongImageReader: IS_ZH ? '启用长图阅读模式' : 'Enable Long-Image Reader',
+    optEnableLongImageReaderDesc: IS_ZH
+      ? '自动识别长截图与竖向拼图，打开时智能适宽并支持滚轮平滑阅读，信息流顶部裁切预览'
+      : 'Detect tall screenshots & vertical stitches for smart-width scroll reading and top-aligned feed previews',
+    optInterceptLongImageClick: IS_ZH ? '点击长图直接用阅读器打开' : 'Open native long images on click',
+    optInterceptLongImageClickDesc: IS_ZH
+      ? '点击 X 原生长图直接进入长图阅读器；关闭后保留 X 原生看图，仅通过右上角「长图阅读」按钮触发'
+      : 'Intercept left-clicks on native tall photos; disable to keep X native viewer and use only the floating pill',
     optAutoDetect: IS_ZH ? '自动识别多图拼图' : 'Auto-detect split artworks',
     optAutoDetectDesc: IS_ZH
       ? '进入视野时分析边缘像素连续性，判断是否为拆分画作'
@@ -4192,16 +4422,28 @@
     return btn;
   }
 
+  let activeLightboxCleanup = null;
+
+  function isPointOnScrollbar(el, clientX, clientY) {
+    const rect = el.getBoundingClientRect();
+    return clientX >= rect.left + el.clientWidth || clientY >= rect.top + el.clientHeight;
+  }
+
   function openLightbox({
     items,
     activeIndex = 0,
+    autoReadLongImages = true,
     onSelectIndex,
     onDownload,
     onCopy,
   }) {
     if (!Array.isArray(items) || items.length === 0) return;
-    const existing = document.querySelector('.xas-lightbox');
-    if (existing) existing.remove();
+    if (activeLightboxCleanup) {
+      activeLightboxCleanup();
+    } else {
+      const existing = document.querySelector('.xas-lightbox');
+      if (existing) existing.remove();
+    }
 
     const slideList = items.map((item) => ({ ...item, width: item.width || 0, height: item.height || 0 }));
     let currentIdx = Math.max(0, Math.min(slideList.length - 1, activeIndex));
@@ -4219,10 +4461,14 @@
     const actions = document.createElement('div');
     actions.className = 'xas-lb-actions';
 
-    const makeBtn = (label, primary, handler, iconName = null) => {
+    const makeBtn = (label, primary, handler, iconName = null, titleText = '') => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = primary ? 'xas-lb-btn xas-lb-primary' : 'xas-lb-btn';
+      if (titleText) {
+        btn.title = titleText;
+        btn.setAttribute('aria-label', titleText);
+      }
       appendIconLabel(btn, iconName, label, 16);
       btn.addEventListener('click', (e) => {
         stopBubble(e);
@@ -4231,12 +4477,31 @@
       return btn;
     };
 
+    const body = document.createElement('div');
+    body.className = 'xas-lb-body';
+
     const viewport = document.createElement('div');
     viewport.className = 'xas-lb-viewport';
+    viewport.tabIndex = -1;
+
+    const canvas = document.createElement('div');
+    canvas.className = 'xas-lb-canvas';
 
     const img = document.createElement('img');
     img.className = 'xas-lb-img';
-    viewport.appendChild(img);
+    canvas.appendChild(img);
+    viewport.appendChild(canvas);
+    body.appendChild(viewport);
+
+    const loadingBox = document.createElement('div');
+    loadingBox.className = 'xas-lb-loading';
+    const loadingSpinner = document.createElement('span');
+    loadingSpinner.className = 'xas-spinner';
+    const loadingText = document.createElement('span');
+    loadingText.textContent = t('lbLoadingImage');
+    loadingBox.appendChild(loadingSpinner);
+    loadingBox.appendChild(loadingText);
+    body.appendChild(loadingBox);
 
     let prevBtn = null;
     let nextBtn = null;
@@ -4263,55 +4528,235 @@
         stepSlide(1);
       });
 
-      viewport.appendChild(prevBtn);
-      viewport.appendChild(nextBtn);
+      body.appendChild(prevBtn);
+      body.appendChild(nextBtn);
     }
+
+    const readHud = document.createElement('div');
+    readHud.className = 'xas-lb-read-hud';
+    readHud.style.display = 'none';
+
+    const readPctEl = document.createElement('span');
+    readPctEl.className = 'xas-lb-read-pct';
+    readPctEl.textContent = '0%';
+
+    const backToTopBtn = document.createElement('button');
+    backToTopBtn.type = 'button';
+    backToTopBtn.className = 'xas-lb-hud-btn';
+    backToTopBtn.title = t('lbBackToTop');
+    backToTopBtn.setAttribute('aria-label', t('lbBackToTop'));
+    appendIconLabel(backToTopBtn, 'vertical_align_top', t('lbBackToTop'), 15);
+    backToTopBtn.style.display = 'none';
+    backToTopBtn.addEventListener('click', (e) => {
+      stopBubble(e);
+      viewport.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+
+    readHud.appendChild(readPctEl);
+    readHud.appendChild(backToTopBtn);
+    body.appendChild(readHud);
 
     const footer = document.createElement('div');
     footer.className = 'xas-lb-footer';
-    footer.textContent = isMulti ? t('lbFooterMulti') : t('lbFooter');
 
-    let curW = 1;
-    let curH = 1;
+    const zoomGroup = document.createElement('div');
+    zoomGroup.className = 'xas-lb-zoom-group';
+
+    const zoomOutBtn = document.createElement('button');
+    zoomOutBtn.type = 'button';
+    zoomOutBtn.className = 'xas-lb-zoom-step';
+    zoomOutBtn.title = t('lbZoomOutTitle');
+    zoomOutBtn.setAttribute('aria-label', t('lbZoomOutTitle'));
+    zoomOutBtn.appendChild(createIcon('remove', 15));
+    zoomOutBtn.addEventListener('click', (e) => {
+      stopBubble(e);
+      stepZoom(1 / 1.25);
+    });
+
+    const zoomPctEl = document.createElement('span');
+    zoomPctEl.className = 'xas-lb-zoom-pct';
+    zoomPctEl.textContent = '100%';
+
+    const zoomInBtn = document.createElement('button');
+    zoomInBtn.type = 'button';
+    zoomInBtn.className = 'xas-lb-zoom-step';
+    zoomInBtn.title = t('lbZoomInTitle');
+    zoomInBtn.setAttribute('aria-label', t('lbZoomInTitle'));
+    zoomInBtn.appendChild(createIcon('add', 15));
+    zoomInBtn.addEventListener('click', (e) => {
+      stopBubble(e);
+      stepZoom(1.25);
+    });
+
+    zoomGroup.appendChild(zoomOutBtn);
+    zoomGroup.appendChild(zoomPctEl);
+    zoomGroup.appendChild(zoomInBtn);
+
+    let curW = 0;
+    let curH = 0;
     let scale = 1;
     let fitScale = 1;
-    let tx = 0;
-    let ty = 0;
+    let readScale = 1;
+    let viewMode = 'fit'; // 'read' | 'fit' | 'actual' | 'custom'
+    let isReadInteraction = false;
+    let slideLoadSeq = 0;
+    let settledSeq = 0;
+    let urlCandidates = [];
+    let urlAttemptIdx = 0;
+
     let isDragging = false;
     let dragMoved = false;
     let startX = 0;
     let startY = 0;
-    let origTx = 0;
-    let origTy = 0;
+    let origScrollLeft = 0;
+    let origScrollTop = 0;
 
-    const applyTransform = () => {
-      img.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+    const getViewportMetrics = () => {
+      const rect = viewport.getBoundingClientRect();
+      return {
+        width: Math.max(200, rect.width || window.innerWidth || 1200),
+        height: Math.max(160, rect.height || window.innerHeight - 100 || 700),
+        rect,
+      };
     };
 
-    const computeFitScale = () => {
-      const rect = viewport.getBoundingClientRect();
-      const pad = 24;
-      const availW = Math.max(100, rect.width - pad * 2);
-      const availH = Math.max(100, rect.height - pad * 2);
+    const refreshScaleBounds = () => {
+      const { width: viewW, height: viewH } = getViewportMetrics();
       const w = Math.max(1, curW || img.naturalWidth || 1);
       const h = Math.max(1, curH || img.naturalHeight || 1);
-      return Math.min(1, availW / w, availH / h);
+      fitScale = computeFitScale(w, h, viewW, viewH);
+      readScale = computeSmartReadScale(w, h, viewW, viewH);
+      return { viewW, viewH };
+    };
+
+    const updateReadHud = () => {
+      const maxScrollY = viewport.scrollHeight - viewport.clientHeight;
+      if (maxScrollY > 40) {
+        readHud.style.display = 'inline-flex';
+        const pct = Math.max(0, Math.min(100, Math.round((viewport.scrollTop / maxScrollY) * 100)));
+        readPctEl.textContent = `${pct}%`;
+        backToTopBtn.style.display = viewport.scrollTop > 120 ? 'inline-flex' : 'none';
+      } else {
+        readHud.style.display = 'none';
+      }
+    };
+
+    const syncViewerControls = () => {
+      zoomPctEl.textContent = `${Math.max(1, Math.round(scale * 100))}%`;
+      readBtn.classList.toggle('xas-lb-btn-active', viewMode === 'read');
+      fitBtn.classList.toggle('xas-lb-btn-active', viewMode === 'fit');
+      actualBtn.classList.toggle('xas-lb-btn-active', viewMode === 'actual');
+
+      if (isReadInteraction) {
+        footer.textContent = isMulti ? t('lbFooterReadMulti') : t('lbFooterRead');
+      } else {
+        footer.textContent = isMulti ? t('lbFooterMulti') : t('lbFooter');
+      }
+
+      const canScroll =
+        viewport.scrollWidth > viewport.clientWidth + 2 ||
+        viewport.scrollHeight > viewport.clientHeight + 2;
+      viewport.classList.toggle('xas-lb-scrollable', canScroll);
+      img.classList.toggle('xas-lb-img-zoomable', viewMode === 'fit' && (fitScale < 0.99 || readScale > fitScale * 1.02));
+      updateReadHud();
+    };
+
+    const zoomToScale = (
+      nextScale,
+      { mode = 'custom', anchorX = null, anchorY = null, alignTop = false } = {},
+    ) => {
+      if (!curW || !curH) return;
+      refreshScaleBounds();
+      const minScale = Math.min(0.1, fitScale * 0.75);
+      const maxScale = Math.max(5, readScale * 4);
+      const clamped = Math.max(minScale, Math.min(maxScale, nextScale));
+
+      const { rect: vpRect } = getViewportMetrics();
+      const ax = anchorX !== null ? anchorX : vpRect.width / 2;
+      const ay = anchorY !== null ? anchorY : vpRect.height / 2;
+
+      let focal = null;
+      if (mode !== 'fit' && !alignTop) {
+        const imgRect = img.getBoundingClientRect();
+        if (imgRect.width > 0 && imgRect.height > 0) {
+          focal = computeImageFocalRatio({
+            imgLeftInContent: imgRect.left - vpRect.left + viewport.scrollLeft,
+            imgTopInContent: imgRect.top - vpRect.top + viewport.scrollTop,
+            imgWidth: imgRect.width,
+            imgHeight: imgRect.height,
+            scrollLeft: viewport.scrollLeft,
+            scrollTop: viewport.scrollTop,
+            anchorX: ax,
+            anchorY: ay,
+          });
+        }
+      }
+
+      scale = clamped;
+      viewMode = mode;
+      img.style.width = `${Math.max(1, Math.round(curW * scale))}px`;
+      img.style.height = `${Math.max(1, Math.round(curH * scale))}px`;
+
+      if (mode === 'fit') {
+        viewport.scrollLeft = 0;
+        viewport.scrollTop = 0;
+      } else if (alignTop || !focal) {
+        viewport.scrollLeft = Math.max(0, Math.round((viewport.scrollWidth - viewport.clientWidth) / 2));
+        viewport.scrollTop = 0;
+      } else {
+        const newImgRect = img.getBoundingClientRect();
+        const target = computeAnchoredScrollPosition({
+          imgLeftInContent: newImgRect.left - vpRect.left + viewport.scrollLeft,
+          imgTopInContent: newImgRect.top - vpRect.top + viewport.scrollTop,
+          imgWidth: newImgRect.width,
+          imgHeight: newImgRect.height,
+          relX: focal.relX,
+          relY: focal.relY,
+          anchorX: ax,
+          anchorY: ay,
+        });
+        viewport.scrollLeft = Math.max(0, target.scrollLeft);
+        viewport.scrollTop = Math.max(0, target.scrollTop);
+      }
+
+      syncViewerControls();
     };
 
     const setFit = () => {
-      fitScale = computeFitScale();
-      scale = fitScale;
-      tx = 0;
-      ty = 0;
-      applyTransform();
+      refreshScaleBounds();
+      isReadInteraction = false;
+      zoomToScale(fitScale, { mode: 'fit' });
     };
 
-    const setActual = () => {
-      fitScale = computeFitScale();
-      scale = 1;
-      tx = 0;
-      ty = 0;
-      applyTransform();
+    const setReadMode = ({ anchorX = null, anchorY = null, alignTop = false } = {}) => {
+      refreshScaleBounds();
+      const shouldAlignTop = alignTop || (anchorX === null && anchorY === null && !isReadInteraction);
+      isReadInteraction = true;
+      zoomToScale(readScale, { mode: 'read', anchorX, anchorY, alignTop: shouldAlignTop });
+    };
+
+    const setActual = ({ anchorX = null, anchorY = null } = {}) => {
+      refreshScaleBounds();
+      const isLong = isLongVerticalImage(curW, curH);
+      const shouldAlignTop = isLong && anchorX === null && anchorY === null && !isReadInteraction;
+      if (isLong) isReadInteraction = true;
+      zoomToScale(1, { mode: 'actual', anchorX, anchorY, alignTop: shouldAlignTop });
+    };
+
+    const stepZoom = (factor, anchorX = null, anchorY = null) => {
+      zoomToScale(scale * factor, { mode: 'custom', anchorX, anchorY });
+    };
+
+    const applyInitialViewForSlide = () => {
+      if (!curW || !curH) return;
+      const { viewW, viewH } = refreshScaleBounds();
+      if (autoReadLongImages && shouldAutoOpenReadMode(curW, curH, viewW, viewH)) {
+        isReadInteraction = true;
+        zoomToScale(readScale, { mode: 'read', alignTop: true });
+      } else {
+        isReadInteraction = false;
+        zoomToScale(fitScale, { mode: 'fit' });
+      }
     };
 
     const updateTitle = () => {
@@ -4322,31 +4767,63 @@
       titleEl.textContent = parts.join(' · ');
     };
 
+    const settleLoadedImage = (seq) => {
+      if (seq !== slideLoadSeq || settledSeq === seq) return;
+      if (!img.naturalWidth || !img.naturalHeight) return;
+      settledSeq = seq;
+      curW = img.naturalWidth;
+      curH = img.naturalHeight;
+      slideList[currentIdx].width = curW;
+      slideList[currentIdx].height = curH;
+      updateTitle();
+      loadingBox.style.display = 'none';
+      img.style.visibility = 'visible';
+      applyInitialViewForSlide();
+    };
+
     const loadSlide = (idx) => {
+      const seq = ++slideLoadSeq;
       currentIdx = idx;
       const item = slideList[currentIdx];
       curW = item.width || 0;
       curH = item.height || 0;
-      img.src = item.url;
+      urlCandidates =
+        Array.isArray(item.fallbackUrls) && item.fallbackUrls.length > 0
+          ? item.fallbackUrls
+          : [item.url];
+      urlAttemptIdx = 0;
+
+      img.style.visibility = 'hidden';
+      img.style.width = '';
+      img.style.height = '';
+      loadingBox.style.display = 'inline-flex';
+      readHud.style.display = 'none';
+      viewport.scrollLeft = 0;
+      viewport.scrollTop = 0;
+
       img.alt = item.title;
+      img.src = urlCandidates[0];
       updateTitle();
       if (prevBtn) prevBtn.style.display = currentIdx > 0 ? 'inline-flex' : 'none';
       if (nextBtn) nextBtn.style.display = currentIdx + 1 < slideList.length ? 'inline-flex' : 'none';
-      if (curW > 0 && curH > 0) {
-        requestAnimationFrame(setFit);
-      }
+
+      requestAnimationFrame(() => {
+        if (seq === slideLoadSeq && img.complete && img.naturalWidth > 0) {
+          settleLoadedImage(seq);
+        }
+      });
     };
 
     img.addEventListener('load', () => {
-      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-        if (!curW || !curH) {
-          curW = img.naturalWidth;
-          curH = img.naturalHeight;
-          slideList[currentIdx].width = curW;
-          slideList[currentIdx].height = curH;
-          updateTitle();
-        }
-        setFit();
+      settleLoadedImage(slideLoadSeq);
+    });
+
+    img.addEventListener('error', () => {
+      if (urlAttemptIdx + 1 < urlCandidates.length) {
+        urlAttemptIdx++;
+        img.src = urlCandidates[urlAttemptIdx];
+      } else {
+        loadingBox.style.display = 'none';
       }
     });
 
@@ -4357,33 +4834,84 @@
       onSelectIndex?.(nextIdx);
     };
 
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+
     const close = () => {
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('resize', onResize);
+      document.documentElement.style.overflow = prevHtmlOverflow;
       overlay.remove();
+      if (activeLightboxCleanup === close) activeLightboxCleanup = null;
     };
+    activeLightboxCleanup = close;
 
     const onResize = () => {
-      const wasFit = Math.abs(scale - fitScale) < 0.01;
-      fitScale = computeFitScale();
-      if (wasFit) {
-        scale = fitScale;
-        tx = 0;
-        ty = 0;
-        applyTransform();
+      if (!curW || !curH) return;
+      const maxScrollBefore = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+      const scrollFrac = maxScrollBefore > 0 ? viewport.scrollTop / maxScrollBefore : 0;
+      refreshScaleBounds();
+      if (viewMode === 'fit') {
+        zoomToScale(fitScale, { mode: 'fit' });
+      } else if (viewMode === 'read') {
+        zoomToScale(readScale, { mode: 'read', alignTop: true });
+        const maxScrollAfter = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+        if (maxScrollAfter > 0) {
+          viewport.scrollTop = Math.round(scrollFrac * maxScrollAfter);
+        }
+        updateReadHud();
+      } else {
+        syncViewerControls();
       }
+    };
+
+    const scrollByDelta = (dy, dx = 0) => {
+      viewport.scrollBy({ top: dy, left: dx, behavior: 'smooth' });
     };
 
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
         stopBubble(e);
         close();
-      } else if (isMulti && e.key === 'ArrowLeft') {
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const lower = e.key.toLowerCase();
+      if (isMulti && e.key === 'ArrowLeft') {
         stopBubble(e);
         stepSlide(-1);
       } else if (isMulti && e.key === 'ArrowRight') {
         stopBubble(e);
         stepSlide(1);
+      } else if (!isMulti && e.key === 'ArrowLeft') {
+        stopBubble(e);
+        scrollByDelta(0, -140);
+      } else if (!isMulti && e.key === 'ArrowRight') {
+        stopBubble(e);
+        scrollByDelta(0, 140);
+      } else if (e.key === 'ArrowDown' || lower === 'j') {
+        stopBubble(e);
+        scrollByDelta(160);
+      } else if (e.key === 'ArrowUp' || lower === 'k') {
+        stopBubble(e);
+        scrollByDelta(-160);
+      } else if (e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey)) {
+        stopBubble(e);
+        scrollByDelta(Math.round(viewport.clientHeight * 0.82));
+      } else if (e.key === 'PageUp' || (e.key === ' ' && e.shiftKey)) {
+        stopBubble(e);
+        scrollByDelta(-Math.round(viewport.clientHeight * 0.82));
+      } else if (e.key === 'Home') {
+        stopBubble(e);
+        viewport.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (e.key === 'End') {
+        stopBubble(e);
+        viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'smooth' });
+      } else if (lower === 'r' || lower === 'w') {
+        stopBubble(e);
+        setReadMode();
       } else if (e.key === '0') {
         stopBubble(e);
         setFit();
@@ -4392,40 +4920,69 @@
         setActual();
       } else if (e.key === '+' || e.key === '=') {
         stopBubble(e);
-        scale = Math.min(4, scale * 1.25);
-        applyTransform();
+        stepZoom(1.25);
       } else if (e.key === '-') {
         stopBubble(e);
-        scale = Math.max(0.1, scale / 1.25);
-        applyTransform();
-      } else if (e.key.toLowerCase() === 'd') {
+        stepZoom(1 / 1.25);
+      } else if (lower === 'd') {
         stopBubble(e);
         onDownload(currentIdx);
-      } else if (e.key.toLowerCase() === 'c') {
+      } else if (lower === 'c') {
         stopBubble(e);
         onCopy(currentIdx);
       }
     };
 
-    viewport.addEventListener(
+    overlay.addEventListener(
       'wheel',
       (e) => {
+        if (!viewport.contains(e.target)) {
+          e.preventDefault();
+          return;
+        }
+
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          const vpRect = viewport.getBoundingClientRect();
+          const anchorX = e.clientX - vpRect.left;
+          const anchorY = e.clientY - vpRect.top;
+          const factor =
+            Math.abs(e.deltaY) < 40
+              ? Math.exp(-e.deltaY * 0.012)
+              : e.deltaY < 0
+                ? 1.16
+                : 1 / 1.16;
+          stepZoom(factor, anchorX, anchorY);
+          return;
+        }
+
+        if (isReadInteraction) {
+          if (viewport.scrollHeight <= viewport.clientHeight + 1) {
+            e.preventDefault();
+          }
+          return;
+        }
+
         e.preventDefault();
+        const vpRect = viewport.getBoundingClientRect();
+        const anchorX = e.clientX - vpRect.left;
+        const anchorY = e.clientY - vpRect.top;
         const factor = e.deltaY < 0 ? 1.16 : 1 / 1.16;
-        scale = Math.max(0.1, Math.min(5, scale * factor));
-        applyTransform();
+        stepZoom(factor, anchorX, anchorY);
       },
       { passive: false },
     );
 
+    viewport.addEventListener('scroll', updateReadHud, { passive: true });
+
     viewport.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || e.target.closest('.xas-lb-nav')) return;
+      if (e.button !== 0 || isPointOnScrollbar(viewport, e.clientX, e.clientY)) return;
       isDragging = true;
       dragMoved = false;
       startX = e.clientX;
       startY = e.clientY;
-      origTx = tx;
-      origTy = ty;
+      origScrollLeft = viewport.scrollLeft;
+      origScrollTop = viewport.scrollTop;
       viewport.classList.add('xas-dragging');
       viewport.setPointerCapture?.(e.pointerId);
     });
@@ -4435,9 +4992,8 @@
       const dx = e.clientX - startX;
       const dy = e.clientY - startY;
       if (Math.abs(dx) > 4 || Math.abs(dy) > 4) dragMoved = true;
-      tx = origTx + dx;
-      ty = origTy + dy;
-      applyTransform();
+      viewport.scrollLeft = origScrollLeft - dx;
+      viewport.scrollTop = origScrollTop - dy;
     });
 
     const endDrag = () => {
@@ -4448,22 +5004,35 @@
     viewport.addEventListener('pointercancel', endDrag);
 
     viewport.addEventListener('click', (e) => {
-      if (dragMoved) return;
-      if (e.target === viewport) {
+      if (dragMoved || isPointOnScrollbar(viewport, e.clientX, e.clientY)) return;
+      if (e.target === viewport || e.target === canvas) {
         close();
         return;
       }
       if (e.target === img) {
-        if (Math.abs(scale - fitScale) < 0.02) {
-          setActual();
-        } else {
+        const vpRect = viewport.getBoundingClientRect();
+        const anchorX = e.clientX - vpRect.left;
+        const anchorY = e.clientY - vpRect.top;
+        if (viewMode === 'fit') {
+          if (isLongVerticalImage(curW, curH)) {
+            setReadMode({ anchorX, anchorY });
+          } else if (fitScale < 0.99) {
+            setActual({ anchorX, anchorY });
+          }
+        } else if (Math.abs(scale - fitScale) > 0.02) {
           setFit();
         }
       }
     });
 
-    actions.appendChild(makeBtn(t('lbFit'), false, setFit, 'fit_screen'));
-    actions.appendChild(makeBtn(t('lbActual'), false, setActual));
+    const readBtn = makeBtn(t('lbRead'), false, () => setReadMode(), 'fit_width', t('lbReadTitle'));
+    const fitBtn = makeBtn(t('lbFit'), false, setFit, 'fit_screen', t('lbFitTitle'));
+    const actualBtn = makeBtn(t('lbActual'), false, () => setActual(), null, t('lbActualTitle'));
+
+    actions.appendChild(zoomGroup);
+    actions.appendChild(readBtn);
+    actions.appendChild(fitBtn);
+    actions.appendChild(actualBtn);
     actions.appendChild(makeBtn(t('lbCopy'), false, () => onCopy(currentIdx), 'content_copy'));
     actions.appendChild(makeBtn(t('lbDownload'), true, () => onDownload(currentIdx), 'download'));
     actions.appendChild(makeBtn(t('lbClose'), false, close, 'close'));
@@ -4471,7 +5040,7 @@
     header.appendChild(titleEl);
     header.appendChild(actions);
     overlay.appendChild(header);
-    overlay.appendChild(viewport);
+    overlay.appendChild(body);
     overlay.appendChild(footer);
 
     document.body.appendChild(overlay);
@@ -4743,6 +5312,20 @@
       { value: 'loose', label: t('sensLoose') },
     ]);
 
+    const longImageCard = createSection(t('sectionLongImage'));
+    addSwitchRow(
+      longImageCard,
+      t('optEnableLongImageReader'),
+      t('optEnableLongImageReaderDesc'),
+      'enableLongImageReader',
+    );
+    addSwitchRow(
+      longImageCard,
+      t('optInterceptLongImageClick'),
+      t('optInterceptLongImageClickDesc'),
+      'interceptLongImageClick',
+    );
+
     const gifCard = createSection(t('sectionGifVideo'));
     addSwitchRow(gifCard, t('optEnableGifTools'), t('optEnableGifToolsDesc'), 'enableGifTools');
     addSwitchRow(
@@ -4895,10 +5478,24 @@
     const metaBadge = document.createElement('div');
     metaBadge.className = 'xas-meta-badge';
 
+    const longFade = document.createElement('div');
+    longFade.className = 'xas-long-fade';
+    longFade.style.display = 'none';
+
+    const longCtaBtn = document.createElement('button');
+    longCtaBtn.type = 'button';
+    longCtaBtn.className = 'xas-long-cta';
+    longCtaBtn.addEventListener('click', (e) => {
+      stopBubble(e);
+      callbacks.onOpenLightbox();
+    });
+    longFade.appendChild(longCtaBtn);
+
     stageMedia.appendChild(previewImg);
     stageMedia.appendChild(prevNavBtn);
     stageMedia.appendChild(nextNavBtn);
     stageMedia.appendChild(metaBadge);
+    stageMedia.appendChild(longFade);
 
     const filmstrip = document.createElement('div');
     filmstrip.className = 'xas-gallery-strip';
@@ -4930,11 +5527,41 @@
       items: [], // [{ type: 'stitched', ... } | { type: 'single', ... }]
       activeIndex: 0,
       suggested: null, // full or partial suggestion
+      longPreviewEnabled: gallery.longPreviewEnabled !== false,
     };
 
     const fullLayouts = getAvailableLayouts(urls.length);
 
     const getActiveItem = () => (state.active ? state.items[state.activeIndex] || null : null);
+
+    const syncLongStageMode = () => {
+      const item = getActiveItem();
+      if (!item) {
+        stageMedia.classList.remove('xas-stage-long');
+        longFade.style.display = 'none';
+        return;
+      }
+
+      const imgReady = previewImg.complete && previewImg.naturalWidth > 0 && previewImg.naturalHeight > 0;
+      const itemW = item.width > 0 ? item.width : imgReady ? previewImg.naturalWidth : 0;
+      const itemH = item.height > 0 ? item.height : imgReady ? previewImg.naturalHeight : 0;
+      const isLong = state.longPreviewEnabled && isLongVerticalImage(itemW, itemH);
+
+      stageMedia.classList.toggle('xas-stage-long', isLong);
+      longFade.style.display = isLong ? 'flex' : 'none';
+      if (isLong) {
+        longCtaBtn.textContent = '';
+        const dimsLabel = item.width > 0 && item.height > 0 ? ` · ${item.width}×${item.height}` : '';
+        appendIconLabel(longCtaBtn, 'height', `${t('longStageCta')}${dimsLabel}`, 15);
+      }
+    };
+
+    previewImg.addEventListener('load', () => {
+      const item = getActiveItem();
+      if (item && previewImg.naturalWidth > 0 && previewImg.naturalHeight > 0) {
+        syncLongStageMode();
+      }
+    });
 
     const formatSuggestionLabel = (s) => {
       if (s.isPartial) {
@@ -4953,6 +5580,7 @@
 
       const isMulti = state.items.length > 1;
       previewImg.src = item.type === 'stitched' ? item.objectUrl : item.url;
+      syncLongStageMode();
 
       prevNavBtn.style.display = isMulti && state.activeIndex > 0 ? 'inline-flex' : 'none';
       nextNavBtn.style.display = isMulti && state.activeIndex + 1 < state.items.length ? 'inline-flex' : 'none';
@@ -5286,6 +5914,12 @@
         state.suggested = suggestion;
         renderToolbar();
       },
+      setLongPreviewEnabled(enabled) {
+        const next = Boolean(enabled);
+        if (state.longPreviewEnabled === next) return;
+        state.longPreviewEnabled = next;
+        syncLongStageMode();
+      },
       showGallery,
       showOriginal() {
         state.active = false;
@@ -5549,16 +6183,114 @@
     };
   }
 
+  /**
+   * Manage the floating Long-Image Reader entry pill and optional click
+   * interception on a native X tall photo ([data-testid="tweetPhoto"]).
+   */
+  function createLongImageUI(target, callbacks) {
+    const { photoNode, isMultiPhoto, width, height } = target;
+    let addedStaticFix = false;
+    try {
+      if (window.getComputedStyle(photoNode).position === 'static') {
+        photoNode.classList.add('xas-long-static-fix');
+        addedStaticFix = true;
+      }
+    } catch (_) {
+      // Keep native positioning untouched if computed style is unavailable.
+    }
+    photoNode.classList.add('xas-long-root');
+
+    const toolbar = document.createElement('div');
+    toolbar.className = isMultiPhoto
+      ? 'xas-injected xas-long-toolbar xas-long-toolbar-left'
+      : 'xas-injected xas-long-toolbar';
+
+    for (const evtName of ['click', 'pointerdown', 'mousedown', 'touchstart']) {
+      toolbar.addEventListener(evtName, (e) => {
+        if (evtName === 'click') {
+          stopBubble(e);
+        } else {
+          e.stopPropagation();
+        }
+      });
+    }
+
+    const pill = document.createElement('div');
+    pill.className = 'xas-pill xas-suggested';
+
+    const triggerBtn = document.createElement('button');
+    triggerBtn.type = 'button';
+    triggerBtn.className = 'xas-btn xas-btn-accent';
+    const dimSuffix = width > 0 && height > 0 ? ` (${width}×${height})` : '';
+    const btnTitle = `${t('longPillTitle')}${dimSuffix}`;
+    triggerBtn.title = btnTitle;
+    triggerBtn.setAttribute('aria-label', btnTitle);
+    appendIconLabel(triggerBtn, 'height', t('longPillLabel'), 15);
+    triggerBtn.addEventListener('click', (e) => {
+      stopBubble(e);
+      callbacks.onOpenReader?.();
+    });
+
+    pill.appendChild(triggerBtn);
+    toolbar.appendChild(pill);
+    photoNode.appendChild(toolbar);
+
+    const state = {
+      visible: target.visible !== false,
+      interceptClick: Boolean(target.interceptClick),
+    };
+
+    const syncState = () => {
+      toolbar.style.display = state.visible ? 'flex' : 'none';
+      photoNode.classList.toggle('xas-long-clickable', state.visible && state.interceptClick);
+    };
+
+    const onPhotoClickCapture = (e) => {
+      if (!state.visible || !state.interceptClick) return;
+      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      if (e.target.closest('.xas-injected, button, [role="button"]')) return;
+      if (photoNode.closest('.xas-root.xas-active')) return;
+      stopBubble(e);
+      callbacks.onOpenReader?.();
+    };
+
+    photoNode.addEventListener('click', onPhotoClickCapture, true);
+    syncState();
+
+    return {
+      setConfig({ visible, interceptClick }) {
+        state.visible = Boolean(visible);
+        state.interceptClick = Boolean(interceptClick);
+        syncState();
+      },
+      destroy() {
+        photoNode.removeEventListener('click', onPhotoClickCapture, true);
+        photoNode.classList.remove('xas-long-root', 'xas-long-clickable');
+        if (addedStaticFix) {
+          photoNode.classList.remove('xas-long-static-fix');
+        }
+        toolbar.remove();
+      },
+    };
+  }
+
   // --- main.js ---
   // Replaced at build time with contents of src/styles.css.
   const STYLES_CSS = `
   .xas-root,
-  .xas-video-root {
+  .xas-video-root,
+  .xas-long-static-fix {
     position: relative !important;
+  }
+
+  .xas-long-clickable,
+  .xas-long-clickable img {
+    cursor: zoom-in !important;
   }
 
   .xas-toolbar,
   .xas-video-toolbar,
+  .xas-long-toolbar,
   .xas-lightbox,
   .xas-modal-backdrop,
   .xas-toast {
@@ -5640,6 +6372,73 @@
     cursor: zoom-in;
     user-select: none;
     -webkit-user-drag: none;
+  }
+
+  .xas-stage-media.xas-stage-long {
+    max-height: min(68vh, 620px);
+    overflow: hidden;
+    align-items: flex-start;
+  }
+
+  .xas-stage-media.xas-stage-long .xas-preview {
+    max-height: none;
+    width: 100%;
+    height: auto;
+    object-fit: cover;
+    object-position: top center;
+  }
+
+  .xas-stage-media.xas-stage-long .xas-meta-badge {
+    top: 10px;
+    bottom: auto;
+  }
+
+  .xas-long-fade {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 92px;
+    z-index: 25;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding-bottom: 14px;
+    background: linear-gradient(
+      to top,
+      rgba(10, 14, 18, 0.92) 0%,
+      rgba(10, 14, 18, 0.56) 48%,
+      rgba(10, 14, 18, 0) 100%
+    );
+    pointer-events: none;
+  }
+
+  .xas-long-cta {
+    appearance: none;
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 14px;
+    border-radius: 999px;
+    border: 1px solid rgba(140, 205, 255, 0.55);
+    background: rgba(0, 48, 72, 0.9);
+    color: #e1f1ff;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
+    transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+  }
+
+  .xas-long-cta:hover {
+    background: rgba(0, 75, 112, 0.96);
+    border-color: rgba(140, 205, 255, 0.85);
+    transform: translateY(-1px);
   }
 
   .xas-nav-btn {
@@ -5775,7 +6574,8 @@
   }
 
   .xas-toolbar,
-  .xas-video-toolbar {
+  .xas-video-toolbar,
+  .xas-long-toolbar {
     position: absolute;
     top: 8px;
     right: 8px;
@@ -5789,6 +6589,12 @@
     font-size: 12px;
     line-height: 1;
     pointer-events: auto;
+  }
+
+  .xas-long-toolbar.xas-long-toolbar-left {
+    left: 8px;
+    right: auto;
+    align-items: flex-start;
   }
 
   .xas-pill {
@@ -5811,8 +6617,10 @@
 
   .xas-root:hover .xas-pill,
   .xas-video-root:hover .xas-pill,
+  .xas-long-root:hover .xas-pill,
   .xas-toolbar:hover .xas-pill,
   .xas-video-toolbar:hover .xas-pill,
+  .xas-long-toolbar:hover .xas-pill,
   .xas-toolbar.xas-expanded .xas-pill,
   .xas-video-toolbar.xas-expanded .xas-pill,
   .xas-pill.xas-suggested {
@@ -5935,6 +6743,9 @@
 
   .xas-btn:focus-visible,
   .xas-lb-btn:focus-visible,
+  .xas-lb-zoom-step:focus-visible,
+  .xas-lb-hud-btn:focus-visible,
+  .xas-long-cta:focus-visible,
   .xas-m3-icon-btn:focus-visible,
   .xas-m3-seg-btn:focus-visible,
   .xas-m3-text-btn:focus-visible,
@@ -6064,12 +6875,15 @@
 
   .xas-lb-header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    padding: 12px 18px;
-    background: linear-gradient(180deg, rgba(0, 0, 0, 0.72), rgba(0, 0, 0, 0));
-    z-index: 2;
+    gap: 10px 12px;
+    padding: 10px 16px;
+    background: linear-gradient(180deg, rgba(0, 0, 0, 0.78), rgba(0, 0, 0, 0.16));
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    z-index: 8;
+    flex-shrink: 0;
   }
 
   .xas-lb-title {
@@ -6079,13 +6893,55 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    min-width: 0;
   }
 
   .xas-lb-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     flex-shrink: 0;
+  }
+
+  .xas-lb-zoom-group {
+    display: inline-flex;
+    align-items: center;
+    height: 30px;
+    padding: 0 3px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(25, 32, 40, 0.85);
+  }
+
+  .xas-lb-zoom-step {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: #eff3f4;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 999px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.14s ease;
+  }
+
+  .xas-lb-zoom-step:hover {
+    background: rgba(255, 255, 255, 0.14);
+  }
+
+  .xas-lb-zoom-pct {
+    min-width: 44px;
+    text-align: center;
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: #e7e9ea;
+    padding: 0 2px;
   }
 
   .xas-lb-btn {
@@ -6105,12 +6961,18 @@
     justify-content: center;
     gap: 5px;
     white-space: nowrap;
-    transition: background 0.15s ease, border-color 0.15s ease;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
   }
 
   .xas-lb-btn:hover {
     background: rgba(45, 58, 72, 0.95);
     border-color: rgba(255, 255, 255, 0.35);
+  }
+
+  .xas-lb-btn.xas-lb-btn-active {
+    background: var(--xas-primary-container);
+    border-color: rgba(140, 205, 255, 0.65);
+    color: var(--xas-on-primary-container);
   }
 
   .xas-lb-btn.xas-lb-primary {
@@ -6123,18 +6985,82 @@
     filter: brightness(1.06);
   }
 
-  .xas-lb-viewport {
+  .xas-lb-body {
     flex: 1;
+    min-height: 0;
     position: relative;
     overflow: hidden;
-    display: flex;
-    align-items: center;
-    justify-content: center;
+  }
+
+  .xas-lb-viewport {
+    width: 100%;
+    height: 100%;
+    overflow: auto;
+    overscroll-behavior: contain;
+    outline: none;
+    cursor: default;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+  }
+
+  .xas-lb-viewport::-webkit-scrollbar {
+    width: 9px;
+    height: 9px;
+  }
+
+  .xas-lb-viewport::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .xas-lb-viewport::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.24);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+
+  .xas-lb-viewport::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.42);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+
+  .xas-lb-viewport.xas-lb-scrollable {
     cursor: grab;
   }
 
-  .xas-lb-viewport.xas-dragging {
-    cursor: grabbing;
+  .xas-lb-viewport.xas-dragging,
+  .xas-lb-viewport.xas-dragging .xas-lb-img {
+    cursor: grabbing !important;
+  }
+
+  .xas-lb-canvas {
+    box-sizing: border-box;
+    min-width: 100%;
+    min-height: 100%;
+    width: max-content;
+    padding: 16px 24px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .xas-lb-loading {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 5;
+    display: none;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    border-radius: 999px;
+    background: rgba(24, 28, 32, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #e7e9ea;
+    font-size: 12px;
+    font-weight: 600;
+    pointer-events: none;
   }
 
   .xas-lb-nav {
@@ -6142,7 +7068,7 @@
     position: absolute;
     top: 50%;
     transform: translateY(-50%);
-    z-index: 4;
+    z-index: 6;
     width: 42px;
     height: 42px;
     padding: 0;
@@ -6168,25 +7094,79 @@
   }
 
   .xas-lb-next {
-    right: 16px;
+    right: 22px;
   }
 
   .xas-lb-img {
+    display: block;
+    margin: auto;
+    flex-shrink: 0;
     max-width: none;
     max-height: none;
-    transform-origin: center center;
-    will-change: transform;
     -webkit-user-drag: none;
     user-select: none;
     box-shadow: 0 12px 48px rgba(0, 0, 0, 0.65);
   }
 
+  .xas-lb-img.xas-lb-img-zoomable {
+    cursor: zoom-in;
+  }
+
+  .xas-lb-read-hud {
+    position: absolute;
+    right: 24px;
+    bottom: 14px;
+    z-index: 6;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 6px 4px 11px;
+    border-radius: 999px;
+    background: rgba(24, 28, 32, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
+  }
+
+  .xas-lb-read-pct {
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--xas-primary);
+    padding-right: 4px;
+  }
+
+  .xas-lb-hud-btn {
+    appearance: none;
+    border: none;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+    color: #eff3f4;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    transition: background 0.14s ease;
+  }
+
+  .xas-lb-hud-btn:hover {
+    background: rgba(140, 205, 255, 0.24);
+  }
+
   .xas-lb-footer {
-    padding: 8px 16px;
+    padding: 7px 16px;
     text-align: center;
     font-size: 11px;
     color: #8b98a5;
     pointer-events: none;
+    flex-shrink: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
   }
 
   /* Material Design 3 Settings Dialog */
@@ -6712,6 +7692,9 @@
   const activeControllers = new Set();
   const videoControllers = new WeakMap();
   const activeVideoControllers = new Set();
+  const longImageControllers = new WeakMap();
+  const activeLongImageControllers = new Set();
+  const observedPhotoImages = new WeakSet();
 
   function debugLog(...args) {
     if (config.debug) {
@@ -6728,6 +7711,29 @@
       origBlobCache.set(cacheKey, blob);
     }
     return blob;
+  }
+
+  async function convertOrigUrlToFormatBlob(src, format, quality) {
+    const origBlob = await fetchCachedOrigBlob(src);
+    const targetMime =
+      format === 'jpeg' ? 'image/jpeg' : format === 'webp' ? 'image/webp' : 'image/png';
+    if (origBlob.type === targetMime) return origBlob;
+
+    const decoded = await decodeImage(origBlob);
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = decoded.width;
+      canvas.height = decoded.height;
+      canvas.getContext('2d').drawImage(decoded.source, 0, 0);
+      return await canvasToBlob(canvas, format, quality);
+    } finally {
+      decoded.close();
+    }
+  }
+
+  async function copyOrigUrlAsPng(src) {
+    const pngPromise = convertOrigUrlToFormatBlob(src, 'png');
+    await copyPngBlobToClipboard(pngPromise);
   }
 
   async function fetchCachedOrigDecoded(urls) {
@@ -6995,23 +8001,11 @@
               ? `${item.layout}_p${formatIndexRange(item.indices).replace(/–/g, '-')}`
               : item.layout;
         } else {
-          const origBlob = await fetchCachedOrigBlob(gallery.urls[item.index]);
-          const targetMime =
-            format === 'jpeg' ? 'image/jpeg' : format === 'webp' ? 'image/webp' : 'image/png';
-          if (origBlob.type === targetMime) {
-            blob = origBlob;
-          } else {
-            const decoded = await decodeImage(origBlob);
-            try {
-              const canvas = document.createElement('canvas');
-              canvas.width = decoded.width;
-              canvas.height = decoded.height;
-              canvas.getContext('2d').drawImage(decoded.source, 0, 0);
-              blob = await canvasToBlob(canvas, format, config.downloadQuality);
-            } finally {
-              decoded.close();
-            }
-          }
+          blob = await convertOrigUrlToFormatBlob(
+            gallery.urls[item.index],
+            format,
+            config.downloadQuality,
+          );
           layoutTag = `p${item.index + 1}`;
         }
 
@@ -7039,21 +8033,7 @@
           return;
         }
 
-        const pngPromise = (async () => {
-          const origBlob = await fetchCachedOrigBlob(gallery.urls[item.index]);
-          if (origBlob.type === 'image/png') return origBlob;
-          const decoded = await decodeImage(origBlob);
-          try {
-            const canvas = document.createElement('canvas');
-            canvas.width = decoded.width;
-            canvas.height = decoded.height;
-            canvas.getContext('2d').drawImage(decoded.source, 0, 0);
-            return await canvasToBlob(canvas, 'png');
-          } finally {
-            decoded.close();
-          }
-        })();
-        await copyPngBlobToClipboard(pngPromise);
+        await copyOrigUrlAsPng(gallery.urls[item.index]);
         showToast('Copied PNG to clipboard');
       } catch (err) {
         console.error('[XAS] Clipboard copy failed:', err);
@@ -7084,6 +8064,7 @@
         }
         return {
           url: buildMediaUrl(gallery.urls[item.index], 'orig'),
+          fallbackUrls: getMediaVariantUrls(gallery.urls[item.index], 'orig'),
           title: `@${gallery.handle} · #${item.index + 1}`,
           width: item.width,
           height: item.height,
@@ -7093,6 +8074,7 @@
       openLightbox({
         items: lbItems,
         activeIndex,
+        autoReadLongImages: config.enableLongImageReader,
         onSelectIndex: (nextIdx) => {
           if (galleryItems && nextIdx >= 0 && nextIdx < galleryItems.length) {
             activeIndex = nextIdx;
@@ -7155,7 +8137,9 @@
       }
     };
 
-    const ui = createGalleryUI(gallery, {
+    const ui = createGalleryUI(
+      { ...gallery, longPreviewEnabled: config.enableLongImageReader },
+      {
       onSelectLayout(layout, customOrder, wasUnshuffled) {
         updateActiveStitchedGroup(layout, customOrder, wasUnshuffled);
       },
@@ -7232,6 +8216,9 @@
       gallery,
       signature: gallery.signature,
       triggerAutoDetect,
+      refreshConfig() {
+        ui.setLongPreviewEnabled(config.enableLongImageReader);
+      },
       destroy() {
         renderSeq++;
         visibilityObserver?.unobserve(gallery.container);
@@ -7487,6 +8474,89 @@
     return controller;
   }
 
+  function createLongImageController(target) {
+    const handleDownload = async (idx) => {
+      const photo = target.allPhotos[idx];
+      if (!photo) return;
+      try {
+        const format = config.downloadFormat || 'png';
+        const blob = await convertOrigUrlToFormatBlob(photo.url, format, config.downloadQuality);
+        const layoutTag = target.allPhotos.length > 1 ? `p${idx + 1}` : 'long';
+        const filename = formatFilename(config.filenameTemplate, {
+          handle: target.handle,
+          tweetId: target.tweetId,
+          layout: layoutTag,
+          ext: format,
+        });
+        downloadBlob(blob, filename);
+        showToast(`Downloaded ${filename}`);
+      } catch (err) {
+        console.error('[XAS] Download failed:', err);
+        showToast(`Download failed: ${err.message}`, true);
+      }
+    };
+
+    const handleCopy = async (idx) => {
+      const photo = target.allPhotos[idx];
+      if (!photo) return;
+      try {
+        await copyOrigUrlAsPng(photo.url);
+        showToast('Copied PNG to clipboard');
+      } catch (err) {
+        console.error('[XAS] Clipboard copy failed:', err);
+        showToast(`Clipboard copy failed: ${err.message}`, true);
+      }
+    };
+
+    const handleOpenReader = () => {
+      const isMulti = target.allPhotos.length > 1;
+      const lbItems = target.allPhotos.map((photo, idx) => ({
+        url: buildMediaUrl(photo.url, 'orig'),
+        fallbackUrls: getMediaVariantUrls(photo.url, 'orig'),
+        title: isMulti ? `@${target.handle} · #${idx + 1}` : `@${target.handle}`,
+        width: photo.width || 0,
+        height: photo.height || 0,
+      }));
+
+      openLightbox({
+        items: lbItems,
+        activeIndex: target.photoIndex,
+        autoReadLongImages: true,
+        onDownload: handleDownload,
+        onCopy: handleCopy,
+      });
+    };
+
+    const ui = createLongImageUI(
+      {
+        ...target,
+        visible: config.enableLongImageReader,
+        interceptClick: config.interceptLongImageClick,
+      },
+      {
+        onOpenReader: handleOpenReader,
+      },
+    );
+
+    const controller = {
+      target,
+      signature: target.signature,
+      refreshConfig() {
+        ui.setConfig({
+          visible: config.enableLongImageReader,
+          interceptClick: config.interceptLongImageClick,
+        });
+      },
+      destroy() {
+        ui.destroy();
+        activeLongImageControllers.delete(controller);
+      },
+    };
+
+    activeLongImageControllers.add(controller);
+    return controller;
+  }
+
   function scanPage() {
     for (const ctrl of activeControllers) {
       if (!ctrl.gallery.container.isConnected) {
@@ -7496,6 +8566,11 @@
     for (const vctrl of activeVideoControllers) {
       if (!vctrl.target.container.isConnected) {
         activeVideoControllers.delete(vctrl);
+      }
+    }
+    for (const lctrl of activeLongImageControllers) {
+      if (!lctrl.target.photoNode.isConnected) {
+        activeLongImageControllers.delete(lctrl);
       }
     }
 
@@ -7514,6 +8589,36 @@
         containerControllers.set(gallery.container, ctrl);
         if (config.autoDetect && visibilityObserver) {
           visibilityObserver.observe(gallery.container);
+        }
+      }
+
+      if (config.enableLongImageReader) {
+        const photoImgs = article.querySelectorAll('[data-testid="tweetPhoto"] img');
+        for (const img of photoImgs) {
+          if (img.closest('.xas-injected')) continue;
+          if (!img.complete && !observedPhotoImages.has(img)) {
+            observedPhotoImages.add(img);
+            img.addEventListener(
+              'load',
+              () => {
+                observedPhotoImages.delete(img);
+                scheduleScan();
+              },
+              { once: true },
+            );
+          }
+        }
+
+        const longTargets = extractLongImagesFromArticle(article);
+        for (const target of longTargets) {
+          const existing = longImageControllers.get(target.photoNode);
+          if (existing) {
+            if (existing.signature === target.signature) continue;
+            existing.destroy();
+          }
+
+          const lctrl = createLongImageController(target);
+          longImageControllers.set(target.photoNode, lctrl);
         }
       }
 
@@ -7551,11 +8656,17 @@
       config = saveConfig(nextConfig);
       debugLog('Updated config:', config);
       showToast('Settings saved');
-      if (config.autoDetect && visibilityObserver) {
-        for (const ctrl of activeControllers) {
-          if (ctrl.gallery.container.isConnected) {
+      for (const ctrl of activeControllers) {
+        if (ctrl.gallery.container.isConnected) {
+          ctrl.refreshConfig();
+          if (config.autoDetect && visibilityObserver) {
             visibilityObserver.observe(ctrl.gallery.container);
           }
+        }
+      }
+      for (const lctrl of activeLongImageControllers) {
+        if (lctrl.target.photoNode.isConnected) {
+          lctrl.refreshConfig();
         }
       }
       for (const vctrl of activeVideoControllers) {

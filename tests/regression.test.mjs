@@ -10,6 +10,14 @@ import {
   getRegisteredVideoByMediaKey,
   ingestGraphqlObject,
 } from '../src/interceptor.js';
+import {
+  computeAnchoredScrollPosition,
+  computeFitScale,
+  computeImageFocalRatio,
+  computeSmartReadScale,
+  isLongVerticalImage,
+  shouldAutoOpenReadMode,
+} from '../src/long_image.js';
 import { classifyGifMedia, parseMp4Metadata, planFrameSchedule } from '../src/mp4.js';
 import { computeLayoutPlan } from '../src/stitcher.js';
 import { extractVideoMediaKey, isTweetVideoUrl, parseVariantDimensions } from '../src/url.js';
@@ -1004,4 +1012,96 @@ test('regression: LZW encoder round-trips high-entropy frames across 9->12 bit w
     const meanDiff = diffSum / totalChannels;
     assert.ok(meanDiff < 24, `noisy frame ${f} meanDiff=${meanDiff}`);
   }
+});
+
+test('regression: classifies long vertical images, computes smart reading scale, and preserves zoom anchor', () => {
+  // Regular phone screens (9:16, 9:19.5) and standard artwork are NOT long images.
+  assert.equal(isLongVerticalImage(1080, 1920), false);
+  assert.equal(isLongVerticalImage(1170, 2532), false);
+  assert.equal(isLongVerticalImage(1600, 1600), false);
+  assert.equal(isLongVerticalImage(100, 300), false); // Too short
+
+  // Long screenshots, 4-koma comics, and vertical stitched strips ARE long images.
+  assert.equal(isLongVerticalImage(1080, 6000), true);
+  assert.equal(isLongVerticalImage(122, 680), true); // X ?name=small thumbnail of a 1080x6000 screenshot
+  assert.equal(isLongVerticalImage(2400, 8000), true);
+
+  // Narrow mobile screenshot stays at 1:1 on desktop (never upscaled past 1.0).
+  assert.equal(computeSmartReadScale(750, 5400, 1920, 960), 1);
+  assert.equal(computeSmartReadScale(1080, 6000, 1920, 960), 1);
+
+  // Wide high-res stitched strip scales smoothly into a comfortable centered column.
+  const wideScale = computeSmartReadScale(2400, 12000, 1920, 960);
+  assert.ok(wideScale > 0.5 && wideScale < 0.6, `wideScale=${wideScale}`);
+  assert.ok(Math.round(2400 * wideScale) <= 1280);
+
+  // Narrow viewport adapts down to available width without horizontal overflow.
+  const narrowWinScale = computeSmartReadScale(1170, 8000, 720, 900);
+  assert.ok(1170 * narrowWinScale <= 720 - 48 + 1);
+
+  // Auto reading mode triggers for genuinely tall overflowing images, not short strips.
+  assert.equal(shouldAutoOpenReadMode(1080, 6000, 1920, 960), true);
+  assert.equal(shouldAutoOpenReadMode(2400, 12000, 1920, 960), true);
+  assert.equal(shouldAutoOpenReadMode(200, 500, 1920, 960), false);
+  assert.equal(shouldAutoOpenReadMode(1080, 1920, 1920, 960), false);
+
+  // Fit scale handles ultra-tall 15000px vertical strips cleanly below 0.1.
+  const ultraTallFit = computeFitScale(1000, 15000, 1920, 960);
+  assert.ok(ultraTallFit > 0.05 && ultraTallFit < 0.07);
+
+  // Zoom anchor keeps focal image point pinned under the cursor after scaling 1.0 -> 1.5.
+  const focal = computeImageFocalRatio({
+    imgLeftInContent: 200,
+    imgTopInContent: 20,
+    imgWidth: 1000,
+    imgHeight: 6000,
+    scrollLeft: 0,
+    scrollTop: 3000,
+    anchorX: 700,
+    anchorY: 400,
+  });
+  const nextScroll = computeAnchoredScrollPosition({
+    imgLeftInContent: 20,
+    imgTopInContent: 20,
+    imgWidth: 1500,
+    imgHeight: 9000,
+    relX: focal.relX,
+    relY: focal.relY,
+    anchorX: 700,
+    anchorY: 400,
+  });
+  assert.equal(Math.round(nextScroll.scrollLeft), 70);
+  assert.equal(Math.round(nextScroll.scrollTop), 4690);
+});
+
+test('regression: ingests single-photo long screenshot GraphQL payload with original_info dimensions', () => {
+  const payload = {
+    data: {
+      tweetResult: {
+        result: {
+          rest_id: '777000999',
+          core: { user_results: { result: { core: { screen_name: 'longshot_author' } } } },
+          legacy: {
+            extended_entities: {
+              media: [
+                {
+                  type: 'photo',
+                  media_url_https: 'https://pbs.twimg.com/media/LongShot01.png',
+                  original_info: { width: 1170, height: 7800 },
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+  };
+
+  assert.equal(ingestGraphqlObject(payload), 1);
+  const entry = getRegisteredTweetMedia('777000999');
+  assert.equal(entry.handle, 'longshot_author');
+  assert.equal(entry.photos.length, 1);
+  assert.equal(entry.photos[0].width, 1170);
+  assert.equal(entry.photos[0].height, 7800);
+  assert.equal(isLongVerticalImage(entry.photos[0].width, entry.photos[0].height), true);
 });

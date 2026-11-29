@@ -33,6 +33,11 @@ export const MATERIAL_ICONS = {
   tune:
     'M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z',
   stop: 'M6 6h12v12H6z',
+  add: 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z',
+  remove: 'M19 13H5v-2h14v2z',
+  height: 'M13 6.99h3L12 3 8 6.99h3v10.02H8L12 21l4-3.99h-3z',
+  fit_width: 'M3 4h2v16H3V4zm16 0h2v16h-2V4zm-9 4l-4 4 4 4v-3h4v3l4-4-4-4v3h-4V8z',
+  vertical_align_top: 'M8 11h3v10h2V11h3l-4-4-4 4zM4 3v2h16V3H4z',
 };
 
 export function createIcon(name, size = 16) {

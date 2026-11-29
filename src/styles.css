@@ -1,10 +1,17 @@
 .xas-root,
-.xas-video-root {
+.xas-video-root,
+.xas-long-static-fix {
   position: relative !important;
+}
+
+.xas-long-clickable,
+.xas-long-clickable img {
+  cursor: zoom-in !important;
 }
 
 .xas-toolbar,
 .xas-video-toolbar,
+.xas-long-toolbar,
 .xas-lightbox,
 .xas-modal-backdrop,
 .xas-toast {
@@ -86,6 +93,73 @@
   cursor: zoom-in;
   user-select: none;
   -webkit-user-drag: none;
+}
+
+.xas-stage-media.xas-stage-long {
+  max-height: min(68vh, 620px);
+  overflow: hidden;
+  align-items: flex-start;
+}
+
+.xas-stage-media.xas-stage-long .xas-preview {
+  max-height: none;
+  width: 100%;
+  height: auto;
+  object-fit: cover;
+  object-position: top center;
+}
+
+.xas-stage-media.xas-stage-long .xas-meta-badge {
+  top: 10px;
+  bottom: auto;
+}
+
+.xas-long-fade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 92px;
+  z-index: 25;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 14px;
+  background: linear-gradient(
+    to top,
+    rgba(10, 14, 18, 0.92) 0%,
+    rgba(10, 14, 18, 0.56) 48%,
+    rgba(10, 14, 18, 0) 100%
+  );
+  pointer-events: none;
+}
+
+.xas-long-cta {
+  appearance: none;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(140, 205, 255, 0.55);
+  background: rgba(0, 48, 72, 0.9);
+  color: #e1f1ff;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+}
+
+.xas-long-cta:hover {
+  background: rgba(0, 75, 112, 0.96);
+  border-color: rgba(140, 205, 255, 0.85);
+  transform: translateY(-1px);
 }
 
 .xas-nav-btn {
@@ -221,7 +295,8 @@
 }
 
 .xas-toolbar,
-.xas-video-toolbar {
+.xas-video-toolbar,
+.xas-long-toolbar {
   position: absolute;
   top: 8px;
   right: 8px;
@@ -235,6 +310,12 @@
   font-size: 12px;
   line-height: 1;
   pointer-events: auto;
+}
+
+.xas-long-toolbar.xas-long-toolbar-left {
+  left: 8px;
+  right: auto;
+  align-items: flex-start;
 }
 
 .xas-pill {
@@ -257,8 +338,10 @@
 
 .xas-root:hover .xas-pill,
 .xas-video-root:hover .xas-pill,
+.xas-long-root:hover .xas-pill,
 .xas-toolbar:hover .xas-pill,
 .xas-video-toolbar:hover .xas-pill,
+.xas-long-toolbar:hover .xas-pill,
 .xas-toolbar.xas-expanded .xas-pill,
 .xas-video-toolbar.xas-expanded .xas-pill,
 .xas-pill.xas-suggested {
@@ -381,6 +464,9 @@
 
 .xas-btn:focus-visible,
 .xas-lb-btn:focus-visible,
+.xas-lb-zoom-step:focus-visible,
+.xas-lb-hud-btn:focus-visible,
+.xas-long-cta:focus-visible,
 .xas-m3-icon-btn:focus-visible,
 .xas-m3-seg-btn:focus-visible,
 .xas-m3-text-btn:focus-visible,
@@ -510,12 +596,15 @@
 
 .xas-lb-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 12px 18px;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.72), rgba(0, 0, 0, 0));
-  z-index: 2;
+  gap: 10px 12px;
+  padding: 10px 16px;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.78), rgba(0, 0, 0, 0.16));
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  z-index: 8;
+  flex-shrink: 0;
 }
 
 .xas-lb-title {
@@ -525,13 +614,55 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 
 .xas-lb-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.xas-lb-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 3px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(25, 32, 40, 0.85);
+}
+
+.xas-lb-zoom-step {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: #eff3f4;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.14s ease;
+}
+
+.xas-lb-zoom-step:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.xas-lb-zoom-pct {
+  min-width: 44px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #e7e9ea;
+  padding: 0 2px;
 }
 
 .xas-lb-btn {
@@ -551,12 +682,18 @@
   justify-content: center;
   gap: 5px;
   white-space: nowrap;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .xas-lb-btn:hover {
   background: rgba(45, 58, 72, 0.95);
   border-color: rgba(255, 255, 255, 0.35);
+}
+
+.xas-lb-btn.xas-lb-btn-active {
+  background: var(--xas-primary-container);
+  border-color: rgba(140, 205, 255, 0.65);
+  color: var(--xas-on-primary-container);
 }
 
 .xas-lb-btn.xas-lb-primary {
@@ -569,18 +706,82 @@
   filter: brightness(1.06);
 }
 
-.xas-lb-viewport {
+.xas-lb-body {
   flex: 1;
+  min-height: 0;
   position: relative;
   overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+}
+
+.xas-lb-viewport {
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  outline: none;
+  cursor: default;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+}
+
+.xas-lb-viewport::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+.xas-lb-viewport::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.xas-lb-viewport::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.24);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.xas-lb-viewport::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.42);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.xas-lb-viewport.xas-lb-scrollable {
   cursor: grab;
 }
 
-.xas-lb-viewport.xas-dragging {
-  cursor: grabbing;
+.xas-lb-viewport.xas-dragging,
+.xas-lb-viewport.xas-dragging .xas-lb-img {
+  cursor: grabbing !important;
+}
+
+.xas-lb-canvas {
+  box-sizing: border-box;
+  min-width: 100%;
+  min-height: 100%;
+  width: max-content;
+  padding: 16px 24px;
+  display: flex;
+  flex-direction: column;
+}
+
+.xas-lb-loading {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(24, 28, 32, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #e7e9ea;
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
 }
 
 .xas-lb-nav {
@@ -588,7 +789,7 @@
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
-  z-index: 4;
+  z-index: 6;
   width: 42px;
   height: 42px;
   padding: 0;
@@ -614,25 +815,79 @@
 }
 
 .xas-lb-next {
-  right: 16px;
+  right: 22px;
 }
 
 .xas-lb-img {
+  display: block;
+  margin: auto;
+  flex-shrink: 0;
   max-width: none;
   max-height: none;
-  transform-origin: center center;
-  will-change: transform;
   -webkit-user-drag: none;
   user-select: none;
   box-shadow: 0 12px 48px rgba(0, 0, 0, 0.65);
 }
 
+.xas-lb-img.xas-lb-img-zoomable {
+  cursor: zoom-in;
+}
+
+.xas-lb-read-hud {
+  position: absolute;
+  right: 24px;
+  bottom: 14px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 11px;
+  border-radius: 999px;
+  background: rgba(24, 28, 32, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
+}
+
+.xas-lb-read-pct {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--xas-primary);
+  padding-right: 4px;
+}
+
+.xas-lb-hud-btn {
+  appearance: none;
+  border: none;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #eff3f4;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background 0.14s ease;
+}
+
+.xas-lb-hud-btn:hover {
+  background: rgba(140, 205, 255, 0.24);
+}
+
 .xas-lb-footer {
-  padding: 8px 16px;
+  padding: 7px 16px;
   text-align: center;
   font-size: 11px;
   color: #8b98a5;
   pointer-events: none;
+  flex-shrink: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 /* Material Design 3 Settings Dialog */

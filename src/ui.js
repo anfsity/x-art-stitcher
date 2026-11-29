@@ -1,4 +1,12 @@
 import { createIcon } from './icons.js';
+import {
+  computeAnchoredScrollPosition,
+  computeFitScale,
+  computeImageFocalRatio,
+  computeSmartReadScale,
+  isLongVerticalImage,
+  shouldAutoOpenReadMode,
+} from './long_image.js';
 import { getAvailableLayouts } from './stitcher.js';
 import { formatFilename } from './url.js';
 
@@ -24,24 +32,52 @@ const TEXT = {
   prevItemTitle: IS_ZH ? '上一项' : 'Previous item',
   nextItemTitle: IS_ZH ? '下一项' : 'Next item',
   loading: IS_ZH ? '拼合中...' : 'Stitching...',
-  lbFit: IS_ZH ? '适应窗口' : 'Fit',
+  lbRead: IS_ZH ? '阅读' : 'Read',
+  lbReadTitle: IS_ZH ? '长图阅读模式（智能适宽 + 滚轮上下滚动）[R]' : 'Reading mode (smart width + wheel scroll) [R]',
+  lbFit: IS_ZH ? '全览' : 'Fit',
+  lbFitTitle: IS_ZH ? '适应窗口全览 [0]' : 'Fit whole image to screen [0]',
   lbActual: '1:1',
+  lbActualTitle: IS_ZH ? '原始像素 1:1 [1]' : 'Actual pixels 1:1 [1]',
+  lbZoomInTitle: IS_ZH ? '放大 [+]' : 'Zoom in [+]',
+  lbZoomOutTitle: IS_ZH ? '缩小 [-]' : 'Zoom out [-]',
+  lbBackToTop: IS_ZH ? '回顶部' : 'Top',
+  lbLoadingImage: IS_ZH ? '加载原图中...' : 'Loading original...',
   lbDownload: IS_ZH ? '下载原图' : 'Download',
   lbCopy: IS_ZH ? '复制图片' : 'Copy',
   lbClose: IS_ZH ? '关闭' : 'Close',
   lbFooter: IS_ZH
-    ? '滚轮缩放 · 拖拽平移 · 单击切换适应/原尺寸 · 快捷键: D 下载 / C 复制 / 0 适应 / ESC 关闭'
-    : 'Wheel to zoom · Drag to pan · Click toggles Fit/1:1 · Keys: D download / C copy / 0 fit / ESC close',
+    ? '滚轮缩放 · 拖拽平移 · 单击适应/原尺寸 · R 长图阅读 / 0 全览 / 1 1:1 / D 下载 / C 复制 / ESC 关闭'
+    : 'Wheel zoom · Drag pan · Click Fit/1:1 · R read / 0 fit / 1 1:1 / D download / C copy / ESC close',
   lbFooterMulti: IS_ZH
-    ? '滚轮缩放 · 拖拽平移 · ←/→ 切换画廊 · 单击适应/1:1 · D 下载 / C 复制 / ESC 关闭'
-    : 'Wheel zoom · Drag pan · ←/→ switch item · Click Fit/1:1 · D download / C copy / ESC close',
+    ? '滚轮缩放 · 拖拽平移 · ←/→ 切换 · R 长图阅读 / 0 全览 / 1 1:1 / D 下载 / C 复制 / ESC 关闭'
+    : 'Wheel zoom · Drag pan · ←/→ switch · R read / 0 fit / 1 1:1 / D download / C copy / ESC close',
+  lbFooterRead: IS_ZH
+    ? '滚轮上下阅读 · Ctrl+滚轮缩放 · 拖拽平移 · ↑/↓/Space 翻页 · 单击切全览 · 0 全览 / 1 1:1 / D 下载 / ESC 关闭'
+    : 'Wheel scroll · Ctrl+Wheel zoom · Drag pan · ↑/↓/Space scroll · Click overview · 0 fit / 1 1:1 / D download / ESC close',
+  lbFooterReadMulti: IS_ZH
+    ? '滚轮上下阅读 · Ctrl+滚轮缩放 · ←/→ 切换 · ↑/↓/Space 翻页 · 0 全览 / 1 1:1 / D 下载 / ESC 关闭'
+    : 'Wheel scroll · Ctrl+Wheel zoom · ←/→ switch · ↑/↓/Space scroll · 0 fit / 1 1:1 / D download / ESC close',
+  longPillLabel: IS_ZH ? '长图阅读' : 'Long Read',
+  longPillTitle: IS_ZH
+    ? '以长图阅读模式放大查看（支持适宽与滚轮上下滚动）'
+    : 'Open in Long-Image Reader (smart width & smooth scroll)',
+  longStageCta: IS_ZH ? '长图 · 点击阅读' : 'Long Image · Click to Read',
   settingsHeading: IS_ZH ? 'X Art Stitcher 设置' : 'X Art Stitcher Settings',
   settingsSubtitle: IS_ZH
-    ? '拼图检测、GIF 转存与导出偏好设置'
-    : 'Stitching, GIF conversion & export preferences',
+    ? '拼图检测、长图阅读、GIF 转存与导出偏好设置'
+    : 'Stitching, long-image reader, GIF conversion & export preferences',
   sectionStitching: IS_ZH ? '画作拼图' : 'Artwork Stitching',
+  sectionLongImage: IS_ZH ? '长图阅读' : 'Long-Image Reader',
   sectionGifVideo: IS_ZH ? 'GIF 与视频导出' : 'GIF & Video Export',
   sectionOutput: IS_ZH ? '输出与高级设置' : 'Output & Advanced',
+  optEnableLongImageReader: IS_ZH ? '启用长图阅读模式' : 'Enable Long-Image Reader',
+  optEnableLongImageReaderDesc: IS_ZH
+    ? '自动识别长截图与竖向拼图，打开时智能适宽并支持滚轮平滑阅读，信息流顶部裁切预览'
+    : 'Detect tall screenshots & vertical stitches for smart-width scroll reading and top-aligned feed previews',
+  optInterceptLongImageClick: IS_ZH ? '点击长图直接用阅读器打开' : 'Open native long images on click',
+  optInterceptLongImageClickDesc: IS_ZH
+    ? '点击 X 原生长图直接进入长图阅读器；关闭后保留 X 原生看图，仅通过右上角「长图阅读」按钮触发'
+    : 'Intercept left-clicks on native tall photos; disable to keep X native viewer and use only the floating pill',
   optAutoDetect: IS_ZH ? '自动识别多图拼图' : 'Auto-detect split artworks',
   optAutoDetectDesc: IS_ZH
     ? '进入视野时分析边缘像素连续性，判断是否为拆分画作'
@@ -213,16 +249,28 @@ function makeIconButton({ icon, title, size = 16, active = false, onClick }) {
   return btn;
 }
 
+let activeLightboxCleanup = null;
+
+function isPointOnScrollbar(el, clientX, clientY) {
+  const rect = el.getBoundingClientRect();
+  return clientX >= rect.left + el.clientWidth || clientY >= rect.top + el.clientHeight;
+}
+
 export function openLightbox({
   items,
   activeIndex = 0,
+  autoReadLongImages = true,
   onSelectIndex,
   onDownload,
   onCopy,
 }) {
   if (!Array.isArray(items) || items.length === 0) return;
-  const existing = document.querySelector('.xas-lightbox');
-  if (existing) existing.remove();
+  if (activeLightboxCleanup) {
+    activeLightboxCleanup();
+  } else {
+    const existing = document.querySelector('.xas-lightbox');
+    if (existing) existing.remove();
+  }
 
   const slideList = items.map((item) => ({ ...item, width: item.width || 0, height: item.height || 0 }));
   let currentIdx = Math.max(0, Math.min(slideList.length - 1, activeIndex));
@@ -240,10 +288,14 @@ export function openLightbox({
   const actions = document.createElement('div');
   actions.className = 'xas-lb-actions';
 
-  const makeBtn = (label, primary, handler, iconName = null) => {
+  const makeBtn = (label, primary, handler, iconName = null, titleText = '') => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = primary ? 'xas-lb-btn xas-lb-primary' : 'xas-lb-btn';
+    if (titleText) {
+      btn.title = titleText;
+      btn.setAttribute('aria-label', titleText);
+    }
     appendIconLabel(btn, iconName, label, 16);
     btn.addEventListener('click', (e) => {
       stopBubble(e);
@@ -252,12 +304,31 @@ export function openLightbox({
     return btn;
   };
 
+  const body = document.createElement('div');
+  body.className = 'xas-lb-body';
+
   const viewport = document.createElement('div');
   viewport.className = 'xas-lb-viewport';
+  viewport.tabIndex = -1;
+
+  const canvas = document.createElement('div');
+  canvas.className = 'xas-lb-canvas';
 
   const img = document.createElement('img');
   img.className = 'xas-lb-img';
-  viewport.appendChild(img);
+  canvas.appendChild(img);
+  viewport.appendChild(canvas);
+  body.appendChild(viewport);
+
+  const loadingBox = document.createElement('div');
+  loadingBox.className = 'xas-lb-loading';
+  const loadingSpinner = document.createElement('span');
+  loadingSpinner.className = 'xas-spinner';
+  const loadingText = document.createElement('span');
+  loadingText.textContent = t('lbLoadingImage');
+  loadingBox.appendChild(loadingSpinner);
+  loadingBox.appendChild(loadingText);
+  body.appendChild(loadingBox);
 
   let prevBtn = null;
   let nextBtn = null;
@@ -284,55 +355,235 @@ export function openLightbox({
       stepSlide(1);
     });
 
-    viewport.appendChild(prevBtn);
-    viewport.appendChild(nextBtn);
+    body.appendChild(prevBtn);
+    body.appendChild(nextBtn);
   }
+
+  const readHud = document.createElement('div');
+  readHud.className = 'xas-lb-read-hud';
+  readHud.style.display = 'none';
+
+  const readPctEl = document.createElement('span');
+  readPctEl.className = 'xas-lb-read-pct';
+  readPctEl.textContent = '0%';
+
+  const backToTopBtn = document.createElement('button');
+  backToTopBtn.type = 'button';
+  backToTopBtn.className = 'xas-lb-hud-btn';
+  backToTopBtn.title = t('lbBackToTop');
+  backToTopBtn.setAttribute('aria-label', t('lbBackToTop'));
+  appendIconLabel(backToTopBtn, 'vertical_align_top', t('lbBackToTop'), 15);
+  backToTopBtn.style.display = 'none';
+  backToTopBtn.addEventListener('click', (e) => {
+    stopBubble(e);
+    viewport.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+
+  readHud.appendChild(readPctEl);
+  readHud.appendChild(backToTopBtn);
+  body.appendChild(readHud);
 
   const footer = document.createElement('div');
   footer.className = 'xas-lb-footer';
-  footer.textContent = isMulti ? t('lbFooterMulti') : t('lbFooter');
 
-  let curW = 1;
-  let curH = 1;
+  const zoomGroup = document.createElement('div');
+  zoomGroup.className = 'xas-lb-zoom-group';
+
+  const zoomOutBtn = document.createElement('button');
+  zoomOutBtn.type = 'button';
+  zoomOutBtn.className = 'xas-lb-zoom-step';
+  zoomOutBtn.title = t('lbZoomOutTitle');
+  zoomOutBtn.setAttribute('aria-label', t('lbZoomOutTitle'));
+  zoomOutBtn.appendChild(createIcon('remove', 15));
+  zoomOutBtn.addEventListener('click', (e) => {
+    stopBubble(e);
+    stepZoom(1 / 1.25);
+  });
+
+  const zoomPctEl = document.createElement('span');
+  zoomPctEl.className = 'xas-lb-zoom-pct';
+  zoomPctEl.textContent = '100%';
+
+  const zoomInBtn = document.createElement('button');
+  zoomInBtn.type = 'button';
+  zoomInBtn.className = 'xas-lb-zoom-step';
+  zoomInBtn.title = t('lbZoomInTitle');
+  zoomInBtn.setAttribute('aria-label', t('lbZoomInTitle'));
+  zoomInBtn.appendChild(createIcon('add', 15));
+  zoomInBtn.addEventListener('click', (e) => {
+    stopBubble(e);
+    stepZoom(1.25);
+  });
+
+  zoomGroup.appendChild(zoomOutBtn);
+  zoomGroup.appendChild(zoomPctEl);
+  zoomGroup.appendChild(zoomInBtn);
+
+  let curW = 0;
+  let curH = 0;
   let scale = 1;
   let fitScale = 1;
-  let tx = 0;
-  let ty = 0;
+  let readScale = 1;
+  let viewMode = 'fit'; // 'read' | 'fit' | 'actual' | 'custom'
+  let isReadInteraction = false;
+  let slideLoadSeq = 0;
+  let settledSeq = 0;
+  let urlCandidates = [];
+  let urlAttemptIdx = 0;
+
   let isDragging = false;
   let dragMoved = false;
   let startX = 0;
   let startY = 0;
-  let origTx = 0;
-  let origTy = 0;
+  let origScrollLeft = 0;
+  let origScrollTop = 0;
 
-  const applyTransform = () => {
-    img.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+  const getViewportMetrics = () => {
+    const rect = viewport.getBoundingClientRect();
+    return {
+      width: Math.max(200, rect.width || window.innerWidth || 1200),
+      height: Math.max(160, rect.height || window.innerHeight - 100 || 700),
+      rect,
+    };
   };
 
-  const computeFitScale = () => {
-    const rect = viewport.getBoundingClientRect();
-    const pad = 24;
-    const availW = Math.max(100, rect.width - pad * 2);
-    const availH = Math.max(100, rect.height - pad * 2);
+  const refreshScaleBounds = () => {
+    const { width: viewW, height: viewH } = getViewportMetrics();
     const w = Math.max(1, curW || img.naturalWidth || 1);
     const h = Math.max(1, curH || img.naturalHeight || 1);
-    return Math.min(1, availW / w, availH / h);
+    fitScale = computeFitScale(w, h, viewW, viewH);
+    readScale = computeSmartReadScale(w, h, viewW, viewH);
+    return { viewW, viewH };
+  };
+
+  const updateReadHud = () => {
+    const maxScrollY = viewport.scrollHeight - viewport.clientHeight;
+    if (maxScrollY > 40) {
+      readHud.style.display = 'inline-flex';
+      const pct = Math.max(0, Math.min(100, Math.round((viewport.scrollTop / maxScrollY) * 100)));
+      readPctEl.textContent = `${pct}%`;
+      backToTopBtn.style.display = viewport.scrollTop > 120 ? 'inline-flex' : 'none';
+    } else {
+      readHud.style.display = 'none';
+    }
+  };
+
+  const syncViewerControls = () => {
+    zoomPctEl.textContent = `${Math.max(1, Math.round(scale * 100))}%`;
+    readBtn.classList.toggle('xas-lb-btn-active', viewMode === 'read');
+    fitBtn.classList.toggle('xas-lb-btn-active', viewMode === 'fit');
+    actualBtn.classList.toggle('xas-lb-btn-active', viewMode === 'actual');
+
+    if (isReadInteraction) {
+      footer.textContent = isMulti ? t('lbFooterReadMulti') : t('lbFooterRead');
+    } else {
+      footer.textContent = isMulti ? t('lbFooterMulti') : t('lbFooter');
+    }
+
+    const canScroll =
+      viewport.scrollWidth > viewport.clientWidth + 2 ||
+      viewport.scrollHeight > viewport.clientHeight + 2;
+    viewport.classList.toggle('xas-lb-scrollable', canScroll);
+    img.classList.toggle('xas-lb-img-zoomable', viewMode === 'fit' && (fitScale < 0.99 || readScale > fitScale * 1.02));
+    updateReadHud();
+  };
+
+  const zoomToScale = (
+    nextScale,
+    { mode = 'custom', anchorX = null, anchorY = null, alignTop = false } = {},
+  ) => {
+    if (!curW || !curH) return;
+    refreshScaleBounds();
+    const minScale = Math.min(0.1, fitScale * 0.75);
+    const maxScale = Math.max(5, readScale * 4);
+    const clamped = Math.max(minScale, Math.min(maxScale, nextScale));
+
+    const { rect: vpRect } = getViewportMetrics();
+    const ax = anchorX !== null ? anchorX : vpRect.width / 2;
+    const ay = anchorY !== null ? anchorY : vpRect.height / 2;
+
+    let focal = null;
+    if (mode !== 'fit' && !alignTop) {
+      const imgRect = img.getBoundingClientRect();
+      if (imgRect.width > 0 && imgRect.height > 0) {
+        focal = computeImageFocalRatio({
+          imgLeftInContent: imgRect.left - vpRect.left + viewport.scrollLeft,
+          imgTopInContent: imgRect.top - vpRect.top + viewport.scrollTop,
+          imgWidth: imgRect.width,
+          imgHeight: imgRect.height,
+          scrollLeft: viewport.scrollLeft,
+          scrollTop: viewport.scrollTop,
+          anchorX: ax,
+          anchorY: ay,
+        });
+      }
+    }
+
+    scale = clamped;
+    viewMode = mode;
+    img.style.width = `${Math.max(1, Math.round(curW * scale))}px`;
+    img.style.height = `${Math.max(1, Math.round(curH * scale))}px`;
+
+    if (mode === 'fit') {
+      viewport.scrollLeft = 0;
+      viewport.scrollTop = 0;
+    } else if (alignTop || !focal) {
+      viewport.scrollLeft = Math.max(0, Math.round((viewport.scrollWidth - viewport.clientWidth) / 2));
+      viewport.scrollTop = 0;
+    } else {
+      const newImgRect = img.getBoundingClientRect();
+      const target = computeAnchoredScrollPosition({
+        imgLeftInContent: newImgRect.left - vpRect.left + viewport.scrollLeft,
+        imgTopInContent: newImgRect.top - vpRect.top + viewport.scrollTop,
+        imgWidth: newImgRect.width,
+        imgHeight: newImgRect.height,
+        relX: focal.relX,
+        relY: focal.relY,
+        anchorX: ax,
+        anchorY: ay,
+      });
+      viewport.scrollLeft = Math.max(0, target.scrollLeft);
+      viewport.scrollTop = Math.max(0, target.scrollTop);
+    }
+
+    syncViewerControls();
   };
 
   const setFit = () => {
-    fitScale = computeFitScale();
-    scale = fitScale;
-    tx = 0;
-    ty = 0;
-    applyTransform();
+    refreshScaleBounds();
+    isReadInteraction = false;
+    zoomToScale(fitScale, { mode: 'fit' });
   };
 
-  const setActual = () => {
-    fitScale = computeFitScale();
-    scale = 1;
-    tx = 0;
-    ty = 0;
-    applyTransform();
+  const setReadMode = ({ anchorX = null, anchorY = null, alignTop = false } = {}) => {
+    refreshScaleBounds();
+    const shouldAlignTop = alignTop || (anchorX === null && anchorY === null && !isReadInteraction);
+    isReadInteraction = true;
+    zoomToScale(readScale, { mode: 'read', anchorX, anchorY, alignTop: shouldAlignTop });
+  };
+
+  const setActual = ({ anchorX = null, anchorY = null } = {}) => {
+    refreshScaleBounds();
+    const isLong = isLongVerticalImage(curW, curH);
+    const shouldAlignTop = isLong && anchorX === null && anchorY === null && !isReadInteraction;
+    if (isLong) isReadInteraction = true;
+    zoomToScale(1, { mode: 'actual', anchorX, anchorY, alignTop: shouldAlignTop });
+  };
+
+  const stepZoom = (factor, anchorX = null, anchorY = null) => {
+    zoomToScale(scale * factor, { mode: 'custom', anchorX, anchorY });
+  };
+
+  const applyInitialViewForSlide = () => {
+    if (!curW || !curH) return;
+    const { viewW, viewH } = refreshScaleBounds();
+    if (autoReadLongImages && shouldAutoOpenReadMode(curW, curH, viewW, viewH)) {
+      isReadInteraction = true;
+      zoomToScale(readScale, { mode: 'read', alignTop: true });
+    } else {
+      isReadInteraction = false;
+      zoomToScale(fitScale, { mode: 'fit' });
+    }
   };
 
   const updateTitle = () => {
@@ -343,31 +594,63 @@ export function openLightbox({
     titleEl.textContent = parts.join(' · ');
   };
 
+  const settleLoadedImage = (seq) => {
+    if (seq !== slideLoadSeq || settledSeq === seq) return;
+    if (!img.naturalWidth || !img.naturalHeight) return;
+    settledSeq = seq;
+    curW = img.naturalWidth;
+    curH = img.naturalHeight;
+    slideList[currentIdx].width = curW;
+    slideList[currentIdx].height = curH;
+    updateTitle();
+    loadingBox.style.display = 'none';
+    img.style.visibility = 'visible';
+    applyInitialViewForSlide();
+  };
+
   const loadSlide = (idx) => {
+    const seq = ++slideLoadSeq;
     currentIdx = idx;
     const item = slideList[currentIdx];
     curW = item.width || 0;
     curH = item.height || 0;
-    img.src = item.url;
+    urlCandidates =
+      Array.isArray(item.fallbackUrls) && item.fallbackUrls.length > 0
+        ? item.fallbackUrls
+        : [item.url];
+    urlAttemptIdx = 0;
+
+    img.style.visibility = 'hidden';
+    img.style.width = '';
+    img.style.height = '';
+    loadingBox.style.display = 'inline-flex';
+    readHud.style.display = 'none';
+    viewport.scrollLeft = 0;
+    viewport.scrollTop = 0;
+
     img.alt = item.title;
+    img.src = urlCandidates[0];
     updateTitle();
     if (prevBtn) prevBtn.style.display = currentIdx > 0 ? 'inline-flex' : 'none';
     if (nextBtn) nextBtn.style.display = currentIdx + 1 < slideList.length ? 'inline-flex' : 'none';
-    if (curW > 0 && curH > 0) {
-      requestAnimationFrame(setFit);
-    }
+
+    requestAnimationFrame(() => {
+      if (seq === slideLoadSeq && img.complete && img.naturalWidth > 0) {
+        settleLoadedImage(seq);
+      }
+    });
   };
 
   img.addEventListener('load', () => {
-    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-      if (!curW || !curH) {
-        curW = img.naturalWidth;
-        curH = img.naturalHeight;
-        slideList[currentIdx].width = curW;
-        slideList[currentIdx].height = curH;
-        updateTitle();
-      }
-      setFit();
+    settleLoadedImage(slideLoadSeq);
+  });
+
+  img.addEventListener('error', () => {
+    if (urlAttemptIdx + 1 < urlCandidates.length) {
+      urlAttemptIdx++;
+      img.src = urlCandidates[urlAttemptIdx];
+    } else {
+      loadingBox.style.display = 'none';
     }
   });
 
@@ -378,33 +661,84 @@ export function openLightbox({
     onSelectIndex?.(nextIdx);
   };
 
+  const prevHtmlOverflow = document.documentElement.style.overflow;
+  document.documentElement.style.overflow = 'hidden';
+
   const close = () => {
     window.removeEventListener('keydown', onKeyDown, true);
     window.removeEventListener('resize', onResize);
+    document.documentElement.style.overflow = prevHtmlOverflow;
     overlay.remove();
+    if (activeLightboxCleanup === close) activeLightboxCleanup = null;
   };
+  activeLightboxCleanup = close;
 
   const onResize = () => {
-    const wasFit = Math.abs(scale - fitScale) < 0.01;
-    fitScale = computeFitScale();
-    if (wasFit) {
-      scale = fitScale;
-      tx = 0;
-      ty = 0;
-      applyTransform();
+    if (!curW || !curH) return;
+    const maxScrollBefore = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+    const scrollFrac = maxScrollBefore > 0 ? viewport.scrollTop / maxScrollBefore : 0;
+    refreshScaleBounds();
+    if (viewMode === 'fit') {
+      zoomToScale(fitScale, { mode: 'fit' });
+    } else if (viewMode === 'read') {
+      zoomToScale(readScale, { mode: 'read', alignTop: true });
+      const maxScrollAfter = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+      if (maxScrollAfter > 0) {
+        viewport.scrollTop = Math.round(scrollFrac * maxScrollAfter);
+      }
+      updateReadHud();
+    } else {
+      syncViewerControls();
     }
+  };
+
+  const scrollByDelta = (dy, dx = 0) => {
+    viewport.scrollBy({ top: dy, left: dx, behavior: 'smooth' });
   };
 
   const onKeyDown = (e) => {
     if (e.key === 'Escape') {
       stopBubble(e);
       close();
-    } else if (isMulti && e.key === 'ArrowLeft') {
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+    const lower = e.key.toLowerCase();
+    if (isMulti && e.key === 'ArrowLeft') {
       stopBubble(e);
       stepSlide(-1);
     } else if (isMulti && e.key === 'ArrowRight') {
       stopBubble(e);
       stepSlide(1);
+    } else if (!isMulti && e.key === 'ArrowLeft') {
+      stopBubble(e);
+      scrollByDelta(0, -140);
+    } else if (!isMulti && e.key === 'ArrowRight') {
+      stopBubble(e);
+      scrollByDelta(0, 140);
+    } else if (e.key === 'ArrowDown' || lower === 'j') {
+      stopBubble(e);
+      scrollByDelta(160);
+    } else if (e.key === 'ArrowUp' || lower === 'k') {
+      stopBubble(e);
+      scrollByDelta(-160);
+    } else if (e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey)) {
+      stopBubble(e);
+      scrollByDelta(Math.round(viewport.clientHeight * 0.82));
+    } else if (e.key === 'PageUp' || (e.key === ' ' && e.shiftKey)) {
+      stopBubble(e);
+      scrollByDelta(-Math.round(viewport.clientHeight * 0.82));
+    } else if (e.key === 'Home') {
+      stopBubble(e);
+      viewport.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (e.key === 'End') {
+      stopBubble(e);
+      viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'smooth' });
+    } else if (lower === 'r' || lower === 'w') {
+      stopBubble(e);
+      setReadMode();
     } else if (e.key === '0') {
       stopBubble(e);
       setFit();
@@ -413,40 +747,69 @@ export function openLightbox({
       setActual();
     } else if (e.key === '+' || e.key === '=') {
       stopBubble(e);
-      scale = Math.min(4, scale * 1.25);
-      applyTransform();
+      stepZoom(1.25);
     } else if (e.key === '-') {
       stopBubble(e);
-      scale = Math.max(0.1, scale / 1.25);
-      applyTransform();
-    } else if (e.key.toLowerCase() === 'd') {
+      stepZoom(1 / 1.25);
+    } else if (lower === 'd') {
       stopBubble(e);
       onDownload(currentIdx);
-    } else if (e.key.toLowerCase() === 'c') {
+    } else if (lower === 'c') {
       stopBubble(e);
       onCopy(currentIdx);
     }
   };
 
-  viewport.addEventListener(
+  overlay.addEventListener(
     'wheel',
     (e) => {
+      if (!viewport.contains(e.target)) {
+        e.preventDefault();
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const vpRect = viewport.getBoundingClientRect();
+        const anchorX = e.clientX - vpRect.left;
+        const anchorY = e.clientY - vpRect.top;
+        const factor =
+          Math.abs(e.deltaY) < 40
+            ? Math.exp(-e.deltaY * 0.012)
+            : e.deltaY < 0
+              ? 1.16
+              : 1 / 1.16;
+        stepZoom(factor, anchorX, anchorY);
+        return;
+      }
+
+      if (isReadInteraction) {
+        if (viewport.scrollHeight <= viewport.clientHeight + 1) {
+          e.preventDefault();
+        }
+        return;
+      }
+
       e.preventDefault();
+      const vpRect = viewport.getBoundingClientRect();
+      const anchorX = e.clientX - vpRect.left;
+      const anchorY = e.clientY - vpRect.top;
       const factor = e.deltaY < 0 ? 1.16 : 1 / 1.16;
-      scale = Math.max(0.1, Math.min(5, scale * factor));
-      applyTransform();
+      stepZoom(factor, anchorX, anchorY);
     },
     { passive: false },
   );
 
+  viewport.addEventListener('scroll', updateReadHud, { passive: true });
+
   viewport.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || e.target.closest('.xas-lb-nav')) return;
+    if (e.button !== 0 || isPointOnScrollbar(viewport, e.clientX, e.clientY)) return;
     isDragging = true;
     dragMoved = false;
     startX = e.clientX;
     startY = e.clientY;
-    origTx = tx;
-    origTy = ty;
+    origScrollLeft = viewport.scrollLeft;
+    origScrollTop = viewport.scrollTop;
     viewport.classList.add('xas-dragging');
     viewport.setPointerCapture?.(e.pointerId);
   });
@@ -456,9 +819,8 @@ export function openLightbox({
     const dx = e.clientX - startX;
     const dy = e.clientY - startY;
     if (Math.abs(dx) > 4 || Math.abs(dy) > 4) dragMoved = true;
-    tx = origTx + dx;
-    ty = origTy + dy;
-    applyTransform();
+    viewport.scrollLeft = origScrollLeft - dx;
+    viewport.scrollTop = origScrollTop - dy;
   });
 
   const endDrag = () => {
@@ -469,22 +831,35 @@ export function openLightbox({
   viewport.addEventListener('pointercancel', endDrag);
 
   viewport.addEventListener('click', (e) => {
-    if (dragMoved) return;
-    if (e.target === viewport) {
+    if (dragMoved || isPointOnScrollbar(viewport, e.clientX, e.clientY)) return;
+    if (e.target === viewport || e.target === canvas) {
       close();
       return;
     }
     if (e.target === img) {
-      if (Math.abs(scale - fitScale) < 0.02) {
-        setActual();
-      } else {
+      const vpRect = viewport.getBoundingClientRect();
+      const anchorX = e.clientX - vpRect.left;
+      const anchorY = e.clientY - vpRect.top;
+      if (viewMode === 'fit') {
+        if (isLongVerticalImage(curW, curH)) {
+          setReadMode({ anchorX, anchorY });
+        } else if (fitScale < 0.99) {
+          setActual({ anchorX, anchorY });
+        }
+      } else if (Math.abs(scale - fitScale) > 0.02) {
         setFit();
       }
     }
   });
 
-  actions.appendChild(makeBtn(t('lbFit'), false, setFit, 'fit_screen'));
-  actions.appendChild(makeBtn(t('lbActual'), false, setActual));
+  const readBtn = makeBtn(t('lbRead'), false, () => setReadMode(), 'fit_width', t('lbReadTitle'));
+  const fitBtn = makeBtn(t('lbFit'), false, setFit, 'fit_screen', t('lbFitTitle'));
+  const actualBtn = makeBtn(t('lbActual'), false, () => setActual(), null, t('lbActualTitle'));
+
+  actions.appendChild(zoomGroup);
+  actions.appendChild(readBtn);
+  actions.appendChild(fitBtn);
+  actions.appendChild(actualBtn);
   actions.appendChild(makeBtn(t('lbCopy'), false, () => onCopy(currentIdx), 'content_copy'));
   actions.appendChild(makeBtn(t('lbDownload'), true, () => onDownload(currentIdx), 'download'));
   actions.appendChild(makeBtn(t('lbClose'), false, close, 'close'));
@@ -492,7 +867,7 @@ export function openLightbox({
   header.appendChild(titleEl);
   header.appendChild(actions);
   overlay.appendChild(header);
-  overlay.appendChild(viewport);
+  overlay.appendChild(body);
   overlay.appendChild(footer);
 
   document.body.appendChild(overlay);
@@ -764,6 +1139,20 @@ export function openSettingsModal(currentConfig, onSave) {
     { value: 'loose', label: t('sensLoose') },
   ]);
 
+  const longImageCard = createSection(t('sectionLongImage'));
+  addSwitchRow(
+    longImageCard,
+    t('optEnableLongImageReader'),
+    t('optEnableLongImageReaderDesc'),
+    'enableLongImageReader',
+  );
+  addSwitchRow(
+    longImageCard,
+    t('optInterceptLongImageClick'),
+    t('optInterceptLongImageClickDesc'),
+    'interceptLongImageClick',
+  );
+
   const gifCard = createSection(t('sectionGifVideo'));
   addSwitchRow(gifCard, t('optEnableGifTools'), t('optEnableGifToolsDesc'), 'enableGifTools');
   addSwitchRow(
@@ -916,10 +1305,24 @@ export function createGalleryUI(gallery, callbacks) {
   const metaBadge = document.createElement('div');
   metaBadge.className = 'xas-meta-badge';
 
+  const longFade = document.createElement('div');
+  longFade.className = 'xas-long-fade';
+  longFade.style.display = 'none';
+
+  const longCtaBtn = document.createElement('button');
+  longCtaBtn.type = 'button';
+  longCtaBtn.className = 'xas-long-cta';
+  longCtaBtn.addEventListener('click', (e) => {
+    stopBubble(e);
+    callbacks.onOpenLightbox();
+  });
+  longFade.appendChild(longCtaBtn);
+
   stageMedia.appendChild(previewImg);
   stageMedia.appendChild(prevNavBtn);
   stageMedia.appendChild(nextNavBtn);
   stageMedia.appendChild(metaBadge);
+  stageMedia.appendChild(longFade);
 
   const filmstrip = document.createElement('div');
   filmstrip.className = 'xas-gallery-strip';
@@ -951,11 +1354,41 @@ export function createGalleryUI(gallery, callbacks) {
     items: [], // [{ type: 'stitched', ... } | { type: 'single', ... }]
     activeIndex: 0,
     suggested: null, // full or partial suggestion
+    longPreviewEnabled: gallery.longPreviewEnabled !== false,
   };
 
   const fullLayouts = getAvailableLayouts(urls.length);
 
   const getActiveItem = () => (state.active ? state.items[state.activeIndex] || null : null);
+
+  const syncLongStageMode = () => {
+    const item = getActiveItem();
+    if (!item) {
+      stageMedia.classList.remove('xas-stage-long');
+      longFade.style.display = 'none';
+      return;
+    }
+
+    const imgReady = previewImg.complete && previewImg.naturalWidth > 0 && previewImg.naturalHeight > 0;
+    const itemW = item.width > 0 ? item.width : imgReady ? previewImg.naturalWidth : 0;
+    const itemH = item.height > 0 ? item.height : imgReady ? previewImg.naturalHeight : 0;
+    const isLong = state.longPreviewEnabled && isLongVerticalImage(itemW, itemH);
+
+    stageMedia.classList.toggle('xas-stage-long', isLong);
+    longFade.style.display = isLong ? 'flex' : 'none';
+    if (isLong) {
+      longCtaBtn.textContent = '';
+      const dimsLabel = item.width > 0 && item.height > 0 ? ` · ${item.width}×${item.height}` : '';
+      appendIconLabel(longCtaBtn, 'height', `${t('longStageCta')}${dimsLabel}`, 15);
+    }
+  };
+
+  previewImg.addEventListener('load', () => {
+    const item = getActiveItem();
+    if (item && previewImg.naturalWidth > 0 && previewImg.naturalHeight > 0) {
+      syncLongStageMode();
+    }
+  });
 
   const formatSuggestionLabel = (s) => {
     if (s.isPartial) {
@@ -974,6 +1407,7 @@ export function createGalleryUI(gallery, callbacks) {
 
     const isMulti = state.items.length > 1;
     previewImg.src = item.type === 'stitched' ? item.objectUrl : item.url;
+    syncLongStageMode();
 
     prevNavBtn.style.display = isMulti && state.activeIndex > 0 ? 'inline-flex' : 'none';
     nextNavBtn.style.display = isMulti && state.activeIndex + 1 < state.items.length ? 'inline-flex' : 'none';
@@ -1307,6 +1741,12 @@ export function createGalleryUI(gallery, callbacks) {
       state.suggested = suggestion;
       renderToolbar();
     },
+    setLongPreviewEnabled(enabled) {
+      const next = Boolean(enabled);
+      if (state.longPreviewEnabled === next) return;
+      state.longPreviewEnabled = next;
+      syncLongStageMode();
+    },
     showGallery,
     showOriginal() {
       state.active = false;
@@ -1565,6 +2005,97 @@ export function createVideoUI(videoTarget, callbacks) {
     },
     destroy() {
       container.classList.remove('xas-video-root');
+      toolbar.remove();
+    },
+  };
+}
+
+/**
+ * Manage the floating Long-Image Reader entry pill and optional click
+ * interception on a native X tall photo ([data-testid="tweetPhoto"]).
+ */
+export function createLongImageUI(target, callbacks) {
+  const { photoNode, isMultiPhoto, width, height } = target;
+  let addedStaticFix = false;
+  try {
+    if (window.getComputedStyle(photoNode).position === 'static') {
+      photoNode.classList.add('xas-long-static-fix');
+      addedStaticFix = true;
+    }
+  } catch (_) {
+    // Keep native positioning untouched if computed style is unavailable.
+  }
+  photoNode.classList.add('xas-long-root');
+
+  const toolbar = document.createElement('div');
+  toolbar.className = isMultiPhoto
+    ? 'xas-injected xas-long-toolbar xas-long-toolbar-left'
+    : 'xas-injected xas-long-toolbar';
+
+  for (const evtName of ['click', 'pointerdown', 'mousedown', 'touchstart']) {
+    toolbar.addEventListener(evtName, (e) => {
+      if (evtName === 'click') {
+        stopBubble(e);
+      } else {
+        e.stopPropagation();
+      }
+    });
+  }
+
+  const pill = document.createElement('div');
+  pill.className = 'xas-pill xas-suggested';
+
+  const triggerBtn = document.createElement('button');
+  triggerBtn.type = 'button';
+  triggerBtn.className = 'xas-btn xas-btn-accent';
+  const dimSuffix = width > 0 && height > 0 ? ` (${width}×${height})` : '';
+  const btnTitle = `${t('longPillTitle')}${dimSuffix}`;
+  triggerBtn.title = btnTitle;
+  triggerBtn.setAttribute('aria-label', btnTitle);
+  appendIconLabel(triggerBtn, 'height', t('longPillLabel'), 15);
+  triggerBtn.addEventListener('click', (e) => {
+    stopBubble(e);
+    callbacks.onOpenReader?.();
+  });
+
+  pill.appendChild(triggerBtn);
+  toolbar.appendChild(pill);
+  photoNode.appendChild(toolbar);
+
+  const state = {
+    visible: target.visible !== false,
+    interceptClick: Boolean(target.interceptClick),
+  };
+
+  const syncState = () => {
+    toolbar.style.display = state.visible ? 'flex' : 'none';
+    photoNode.classList.toggle('xas-long-clickable', state.visible && state.interceptClick);
+  };
+
+  const onPhotoClickCapture = (e) => {
+    if (!state.visible || !state.interceptClick) return;
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    if (e.target.closest('.xas-injected, button, [role="button"]')) return;
+    if (photoNode.closest('.xas-root.xas-active')) return;
+    stopBubble(e);
+    callbacks.onOpenReader?.();
+  };
+
+  photoNode.addEventListener('click', onPhotoClickCapture, true);
+  syncState();
+
+  return {
+    setConfig({ visible, interceptClick }) {
+      state.visible = Boolean(visible);
+      state.interceptClick = Boolean(interceptClick);
+      syncState();
+    },
+    destroy() {
+      photoNode.removeEventListener('click', onPhotoClickCapture, true);
+      photoNode.classList.remove('xas-long-root', 'xas-long-clickable');
+      if (addedStaticFix) {
+        photoNode.classList.remove('xas-long-static-fix');
+      }
       toolbar.remove();
     },
   };

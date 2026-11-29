@@ -1,6 +1,10 @@
 import { getThresholds, loadConfig, saveConfig } from './config.js';
 import { detectSplitArtwork } from './detector.js';
-import { extractGalleriesFromArticle, extractVideosFromArticle } from './dom.js';
+import {
+  extractGalleriesFromArticle,
+  extractLongImagesFromArticle,
+  extractVideosFromArticle,
+} from './dom.js';
 import { transcodeMp4BlobToGif } from './gif.js';
 import {
   copyPngBlobToClipboard,
@@ -17,6 +21,7 @@ import { classifyGifMedia, parseMp4Metadata } from './mp4.js';
 import { canvasToBlob, getAvailableLayouts, renderStitchedCanvas } from './stitcher.js';
 import {
   createGalleryUI,
+  createLongImageUI,
   createVideoUI,
   formatIndexRange,
   getLayoutLabel,
@@ -126,6 +131,9 @@ const containerControllers = new WeakMap();
 const activeControllers = new Set();
 const videoControllers = new WeakMap();
 const activeVideoControllers = new Set();
+const longImageControllers = new WeakMap();
+const activeLongImageControllers = new Set();
+const observedPhotoImages = new WeakSet();
 
 function debugLog(...args) {
   if (config.debug) {
@@ -142,6 +150,29 @@ async function fetchCachedOrigBlob(src) {
     origBlobCache.set(cacheKey, blob);
   }
   return blob;
+}
+
+async function convertOrigUrlToFormatBlob(src, format, quality) {
+  const origBlob = await fetchCachedOrigBlob(src);
+  const targetMime =
+    format === 'jpeg' ? 'image/jpeg' : format === 'webp' ? 'image/webp' : 'image/png';
+  if (origBlob.type === targetMime) return origBlob;
+
+  const decoded = await decodeImage(origBlob);
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = decoded.width;
+    canvas.height = decoded.height;
+    canvas.getContext('2d').drawImage(decoded.source, 0, 0);
+    return await canvasToBlob(canvas, format, quality);
+  } finally {
+    decoded.close();
+  }
+}
+
+async function copyOrigUrlAsPng(src) {
+  const pngPromise = convertOrigUrlToFormatBlob(src, 'png');
+  await copyPngBlobToClipboard(pngPromise);
 }
 
 async function fetchCachedOrigDecoded(urls) {
@@ -409,23 +440,11 @@ function createGalleryController(gallery) {
             ? `${item.layout}_p${formatIndexRange(item.indices).replace(/–/g, '-')}`
             : item.layout;
       } else {
-        const origBlob = await fetchCachedOrigBlob(gallery.urls[item.index]);
-        const targetMime =
-          format === 'jpeg' ? 'image/jpeg' : format === 'webp' ? 'image/webp' : 'image/png';
-        if (origBlob.type === targetMime) {
-          blob = origBlob;
-        } else {
-          const decoded = await decodeImage(origBlob);
-          try {
-            const canvas = document.createElement('canvas');
-            canvas.width = decoded.width;
-            canvas.height = decoded.height;
-            canvas.getContext('2d').drawImage(decoded.source, 0, 0);
-            blob = await canvasToBlob(canvas, format, config.downloadQuality);
-          } finally {
-            decoded.close();
-          }
-        }
+        blob = await convertOrigUrlToFormatBlob(
+          gallery.urls[item.index],
+          format,
+          config.downloadQuality,
+        );
         layoutTag = `p${item.index + 1}`;
       }
 
@@ -453,21 +472,7 @@ function createGalleryController(gallery) {
         return;
       }
 
-      const pngPromise = (async () => {
-        const origBlob = await fetchCachedOrigBlob(gallery.urls[item.index]);
-        if (origBlob.type === 'image/png') return origBlob;
-        const decoded = await decodeImage(origBlob);
-        try {
-          const canvas = document.createElement('canvas');
-          canvas.width = decoded.width;
-          canvas.height = decoded.height;
-          canvas.getContext('2d').drawImage(decoded.source, 0, 0);
-          return await canvasToBlob(canvas, 'png');
-        } finally {
-          decoded.close();
-        }
-      })();
-      await copyPngBlobToClipboard(pngPromise);
+      await copyOrigUrlAsPng(gallery.urls[item.index]);
       showToast('Copied PNG to clipboard');
     } catch (err) {
       console.error('[XAS] Clipboard copy failed:', err);
@@ -498,6 +503,7 @@ function createGalleryController(gallery) {
       }
       return {
         url: buildMediaUrl(gallery.urls[item.index], 'orig'),
+        fallbackUrls: getMediaVariantUrls(gallery.urls[item.index], 'orig'),
         title: `@${gallery.handle} · #${item.index + 1}`,
         width: item.width,
         height: item.height,
@@ -507,6 +513,7 @@ function createGalleryController(gallery) {
     openLightbox({
       items: lbItems,
       activeIndex,
+      autoReadLongImages: config.enableLongImageReader,
       onSelectIndex: (nextIdx) => {
         if (galleryItems && nextIdx >= 0 && nextIdx < galleryItems.length) {
           activeIndex = nextIdx;
@@ -569,7 +576,9 @@ function createGalleryController(gallery) {
     }
   };
 
-  const ui = createGalleryUI(gallery, {
+  const ui = createGalleryUI(
+    { ...gallery, longPreviewEnabled: config.enableLongImageReader },
+    {
     onSelectLayout(layout, customOrder, wasUnshuffled) {
       updateActiveStitchedGroup(layout, customOrder, wasUnshuffled);
     },
@@ -646,6 +655,9 @@ function createGalleryController(gallery) {
     gallery,
     signature: gallery.signature,
     triggerAutoDetect,
+    refreshConfig() {
+      ui.setLongPreviewEnabled(config.enableLongImageReader);
+    },
     destroy() {
       renderSeq++;
       visibilityObserver?.unobserve(gallery.container);
@@ -901,6 +913,89 @@ function createVideoController(target) {
   return controller;
 }
 
+function createLongImageController(target) {
+  const handleDownload = async (idx) => {
+    const photo = target.allPhotos[idx];
+    if (!photo) return;
+    try {
+      const format = config.downloadFormat || 'png';
+      const blob = await convertOrigUrlToFormatBlob(photo.url, format, config.downloadQuality);
+      const layoutTag = target.allPhotos.length > 1 ? `p${idx + 1}` : 'long';
+      const filename = formatFilename(config.filenameTemplate, {
+        handle: target.handle,
+        tweetId: target.tweetId,
+        layout: layoutTag,
+        ext: format,
+      });
+      downloadBlob(blob, filename);
+      showToast(`Downloaded ${filename}`);
+    } catch (err) {
+      console.error('[XAS] Download failed:', err);
+      showToast(`Download failed: ${err.message}`, true);
+    }
+  };
+
+  const handleCopy = async (idx) => {
+    const photo = target.allPhotos[idx];
+    if (!photo) return;
+    try {
+      await copyOrigUrlAsPng(photo.url);
+      showToast('Copied PNG to clipboard');
+    } catch (err) {
+      console.error('[XAS] Clipboard copy failed:', err);
+      showToast(`Clipboard copy failed: ${err.message}`, true);
+    }
+  };
+
+  const handleOpenReader = () => {
+    const isMulti = target.allPhotos.length > 1;
+    const lbItems = target.allPhotos.map((photo, idx) => ({
+      url: buildMediaUrl(photo.url, 'orig'),
+      fallbackUrls: getMediaVariantUrls(photo.url, 'orig'),
+      title: isMulti ? `@${target.handle} · #${idx + 1}` : `@${target.handle}`,
+      width: photo.width || 0,
+      height: photo.height || 0,
+    }));
+
+    openLightbox({
+      items: lbItems,
+      activeIndex: target.photoIndex,
+      autoReadLongImages: true,
+      onDownload: handleDownload,
+      onCopy: handleCopy,
+    });
+  };
+
+  const ui = createLongImageUI(
+    {
+      ...target,
+      visible: config.enableLongImageReader,
+      interceptClick: config.interceptLongImageClick,
+    },
+    {
+      onOpenReader: handleOpenReader,
+    },
+  );
+
+  const controller = {
+    target,
+    signature: target.signature,
+    refreshConfig() {
+      ui.setConfig({
+        visible: config.enableLongImageReader,
+        interceptClick: config.interceptLongImageClick,
+      });
+    },
+    destroy() {
+      ui.destroy();
+      activeLongImageControllers.delete(controller);
+    },
+  };
+
+  activeLongImageControllers.add(controller);
+  return controller;
+}
+
 function scanPage() {
   for (const ctrl of activeControllers) {
     if (!ctrl.gallery.container.isConnected) {
@@ -910,6 +1005,11 @@ function scanPage() {
   for (const vctrl of activeVideoControllers) {
     if (!vctrl.target.container.isConnected) {
       activeVideoControllers.delete(vctrl);
+    }
+  }
+  for (const lctrl of activeLongImageControllers) {
+    if (!lctrl.target.photoNode.isConnected) {
+      activeLongImageControllers.delete(lctrl);
     }
   }
 
@@ -928,6 +1028,36 @@ function scanPage() {
       containerControllers.set(gallery.container, ctrl);
       if (config.autoDetect && visibilityObserver) {
         visibilityObserver.observe(gallery.container);
+      }
+    }
+
+    if (config.enableLongImageReader) {
+      const photoImgs = article.querySelectorAll('[data-testid="tweetPhoto"] img');
+      for (const img of photoImgs) {
+        if (img.closest('.xas-injected')) continue;
+        if (!img.complete && !observedPhotoImages.has(img)) {
+          observedPhotoImages.add(img);
+          img.addEventListener(
+            'load',
+            () => {
+              observedPhotoImages.delete(img);
+              scheduleScan();
+            },
+            { once: true },
+          );
+        }
+      }
+
+      const longTargets = extractLongImagesFromArticle(article);
+      for (const target of longTargets) {
+        const existing = longImageControllers.get(target.photoNode);
+        if (existing) {
+          if (existing.signature === target.signature) continue;
+          existing.destroy();
+        }
+
+        const lctrl = createLongImageController(target);
+        longImageControllers.set(target.photoNode, lctrl);
       }
     }
 
@@ -965,11 +1095,17 @@ function openSettings() {
     config = saveConfig(nextConfig);
     debugLog('Updated config:', config);
     showToast('Settings saved');
-    if (config.autoDetect && visibilityObserver) {
-      for (const ctrl of activeControllers) {
-        if (ctrl.gallery.container.isConnected) {
+    for (const ctrl of activeControllers) {
+      if (ctrl.gallery.container.isConnected) {
+        ctrl.refreshConfig();
+        if (config.autoDetect && visibilityObserver) {
           visibilityObserver.observe(ctrl.gallery.container);
         }
+      }
+    }
+    for (const lctrl of activeLongImageControllers) {
+      if (lctrl.target.photoNode.isConnected) {
+        lctrl.refreshConfig();
       }
     }
     for (const vctrl of activeVideoControllers) {

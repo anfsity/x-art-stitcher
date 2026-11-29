@@ -5,6 +5,7 @@ import {
   getRegisteredTweetVideos,
   getRegisteredVideoByMediaKey,
 } from './interceptor.js';
+import { isLongVerticalImage } from './long_image.js';
 import {
   extractVideoMediaKey,
   isTweetMediaUrl,
@@ -81,13 +82,7 @@ function normalizeSignatureKey(url) {
   }
 }
 
-/**
- * Scan a tweet <article> and extract independent multi-image galleries.
- * Combines passive GraphQL / React Fiber media metadata with DOM photos so
- * virtualized 5-20 image carousels still resolve all slices immediately, and
- * quoted tweets are never merged with the outer tweet.
- */
-export function extractGalleriesFromArticle(article) {
+function collectTweetPhotoGroups(article) {
   const photoNodes = Array.from(article.querySelectorAll('[data-testid="tweetPhoto"]'));
   if (photoNodes.length === 0) return [];
 
@@ -105,8 +100,15 @@ export function extractGalleriesFromArticle(article) {
     const src = img && isTweetMediaUrl(img.src) ? img.src : null;
 
     const anchor = photoNode.closest('a[href*="/status/"]');
-    const parsed = anchor ? parseStatusHref(anchor.getAttribute('href')) : null;
     const isQuoted = Boolean(photoNode.closest('[tabindex="0"][role="link"]'));
+    let parsed = anchor ? parseStatusHref(anchor.getAttribute('href')) : null;
+    if (!parsed && isQuoted) {
+      const quoteCard = photoNode.closest('[tabindex="0"][role="link"]');
+      const quoteLink =
+        quoteCard?.querySelector('time')?.closest('a[href*="/status/"]') ||
+        quoteCard?.querySelector('a[href*="/status/"]');
+      if (quoteLink) parsed = parseStatusHref(quoteLink.getAttribute('href'));
+    }
 
     const handle = parsed?.handle || fallbackMeta.handle;
     const tweetId = parsed?.tweetId || (isQuoted ? `${fallbackMeta.tweetId}_quote` : fallbackMeta.tweetId);
@@ -129,57 +131,94 @@ export function extractGalleriesFromArticle(article) {
     if (src) {
       group.items.push({
         photoNode,
+        img,
         src,
+        mediaKey: normalizeSignatureKey(src),
         photoIndex,
         domIdx,
       });
     }
   }
 
-  const galleries = [];
+  const resolved = [];
   for (const group of groups.values()) {
     group.items.sort((a, b) => a.photoIndex - b.photoIndex || a.domIdx - b.domIdx);
 
     const seenMediaPath = new Set();
     const uniqueDomItems = [];
     for (const item of group.items) {
-      const mediaKey = normalizeSignatureKey(item.src);
-      if (seenMediaPath.has(mediaKey)) continue;
-      seenMediaPath.add(mediaKey);
+      if (seenMediaPath.has(item.mediaKey)) continue;
+      seenMediaPath.add(item.mediaKey);
       uniqueDomItems.push(item);
     }
 
-    // Prefer complete media list from GraphQL interceptor or React Fiber when
-    // X's carousel virtualizes off-screen slides.
+    // Prefer complete media list from GraphQL interceptor or React Fiber so
+    // original_info dimensions and virtualized carousel slides are available immediately.
     let metaMedia = getRegisteredTweetMedia(group.tweetId);
     if (!metaMedia && !group.isQuoted) {
       metaMedia = extractTweetMediaFromReactFiber(article, group.tweetId);
     }
 
-    let urls;
-    let origDims;
     let handle = group.handle;
-
-    if (metaMedia && metaMedia.photos.length >= Math.max(2, uniqueDomItems.length)) {
-      urls = metaMedia.photos.map((p) => p.url);
-      origDims = metaMedia.photos.map((p) => ({ width: p.width, height: p.height }));
+    let allPhotos = [];
+    if (metaMedia && metaMedia.photos.length >= Math.max(1, uniqueDomItems.length)) {
+      allPhotos = metaMedia.photos.map((p, idx) => ({
+        url: p.url,
+        mediaKey: normalizeSignatureKey(p.url),
+        width: p.width || 0,
+        height: p.height || 0,
+        index: idx,
+      }));
       if (metaMedia.handle) handle = metaMedia.handle;
-    } else if (uniqueDomItems.length >= 2) {
-      urls = uniqueDomItems.map((item) => item.src);
-      origDims = uniqueDomItems.map(() => ({ width: 0, height: 0 }));
-    } else {
-      continue;
+    } else if (uniqueDomItems.length > 0) {
+      allPhotos = uniqueDomItems.map((item, idx) => ({
+        url: item.src,
+        mediaKey: item.mediaKey,
+        width: 0,
+        height: 0,
+        index: idx,
+      }));
     }
+
+    if (allPhotos.length === 0) continue;
+
+    resolved.push({
+      handle,
+      tweetId: group.tweetId,
+      isQuoted: group.isQuoted,
+      domPhotoNodes: group.domPhotoNodes,
+      uniqueDomItems,
+      allPhotos,
+    });
+  }
+
+  return resolved;
+}
+
+/**
+ * Scan a tweet <article> and extract independent multi-image galleries.
+ * Combines passive GraphQL / React Fiber media metadata with DOM photos so
+ * virtualized 5-20 image carousels still resolve all slices immediately, and
+ * quoted tweets are never merged with the outer tweet.
+ */
+export function extractGalleriesFromArticle(article) {
+  const groups = collectTweetPhotoGroups(article);
+  const galleries = [];
+
+  for (const group of groups) {
+    if (group.allPhotos.length < 2) continue;
 
     const container = resolveGalleryContainer(group.domPhotoNodes, article, group.isQuoted);
     if (!container) continue;
 
-    const signature = urls.map(normalizeSignatureKey).join('|');
+    const urls = group.allPhotos.map((p) => p.url);
+    const origDims = group.allPhotos.map((p) => ({ width: p.width, height: p.height }));
+    const signature = group.allPhotos.map((p) => p.mediaKey).join('|');
 
     galleries.push({
       article,
       container,
-      handle,
+      handle: group.handle,
       tweetId: group.tweetId,
       isQuoted: group.isQuoted,
       signature,
@@ -189,6 +228,69 @@ export function extractGalleriesFromArticle(article) {
   }
 
   return galleries;
+}
+
+/**
+ * Scan a tweet <article> and extract individual native photos whose aspect ratio
+ * qualifies as a long vertical image (long screenshots, vertical comics, tall strips).
+ */
+export function extractLongImagesFromArticle(article) {
+  const groups = collectTweetPhotoGroups(article);
+  const targets = [];
+
+  for (const group of groups) {
+    const photoByKey = new Map(group.allPhotos.map((p) => [p.mediaKey, p]));
+
+    for (let i = 0; i < group.uniqueDomItems.length; i++) {
+      const domItem = group.uniqueDomItems[i];
+      const matched =
+        photoByKey.get(domItem.mediaKey) ||
+        group.allPhotos[domItem.photoIndex - 1] ||
+        group.allPhotos[i] ||
+        null;
+      if (!matched) continue;
+
+      const domW = domItem.img?.complete ? domItem.img.naturalWidth || 0 : 0;
+      const domH = domItem.img?.complete ? domItem.img.naturalHeight || 0 : 0;
+      const detectW = matched.width > 0 ? matched.width : domW;
+      const detectH = matched.height > 0 ? matched.height : domH;
+
+      if (!isLongVerticalImage(detectW, detectH)) continue;
+
+      const allPhotos = group.allPhotos.map((p) => ({
+        url: p.url,
+        width: p.width,
+        height: p.height,
+        index: p.index,
+      }));
+
+      const signature = [
+        group.tweetId,
+        matched.mediaKey,
+        `${detectW}x${detectH}`,
+        allPhotos.length,
+        group.isQuoted ? 'q' : 'm',
+      ].join('|');
+
+      targets.push({
+        article,
+        photoNode: domItem.photoNode,
+        img: domItem.img,
+        handle: group.handle,
+        tweetId: group.tweetId,
+        isQuoted: group.isQuoted,
+        isMultiPhoto: allPhotos.length > 1,
+        photoIndex: matched.index,
+        url: matched.url,
+        width: matched.width,
+        height: matched.height,
+        allPhotos,
+        signature,
+      });
+    }
+  }
+
+  return targets;
 }
 
 function detectGifBadgeInContainer(container, videoEl) {

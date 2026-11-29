@@ -1,6 +1,6 @@
 import { extractVideoMediaKey, parseVariantDimensions } from './url.js';
 
-const MAX_REGISTRY_ENTRIES = 1200;
+const MAX_REGISTRY_ENTRIES = 2400;
 const MAX_VIDEO_KEY_ENTRIES = 2400;
 const tweetMediaRegistry = new Map();
 const tweetVideoRegistry = new Map();
@@ -19,9 +19,16 @@ function setBoundedEntry(map, key, val, limit) {
 }
 
 function storeTweetMedia(tweetId, entry) {
-  if (!tweetId || !entry || !Array.isArray(entry.photos) || entry.photos.length < 2) return false;
+  if (!tweetId || !entry || !Array.isArray(entry.photos) || entry.photos.length === 0) return false;
   const existing = tweetMediaRegistry.get(tweetId);
-  if (existing && existing.photos.length >= entry.photos.length) return false;
+  if (existing) {
+    if (existing.photos.length > entry.photos.length) return false;
+    if (existing.photos.length === entry.photos.length) {
+      const existingHasDims = existing.photos.some((p) => p.width > 0 && p.height > 0);
+      const nextHasDims = entry.photos.some((p) => p.width > 0 && p.height > 0);
+      if (existingHasDims || !nextHasDims) return false;
+    }
+  }
 
   setBoundedEntry(tweetMediaRegistry, tweetId, entry, MAX_REGISTRY_ENTRIES);
   return true;
@@ -91,7 +98,7 @@ function extractScreenName(tweetObj) {
 }
 
 function normalizePhotoMediaList(mediaList) {
-  if (!Array.isArray(mediaList) || mediaList.length < 2) return null;
+  if (!Array.isArray(mediaList) || mediaList.length === 0) return null;
   const photos = [];
   for (const item of mediaList) {
     if (!item || item.type !== 'photo') continue;
@@ -103,7 +110,7 @@ function normalizePhotoMediaList(mediaList) {
       height: Number(item.original_info?.height) || 0,
     });
   }
-  return photos.length >= 2 ? photos : null;
+  return photos.length > 0 ? photos : null;
 }
 
 function normalizeVideoMediaList(mediaList) {
